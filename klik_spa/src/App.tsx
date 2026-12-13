@@ -63,7 +63,7 @@ function App() {
               </div>
               {/* One Additional Info dialog for the POS and its checkouts, desktop and mobile. */}
               <CartCustomerInfoModal />
-              <ToastContainer position="top-center" autoClose={3000} aria-label="Notification" />
+              <ToastContainer position="top-center" autoClose={3000} toastClassName="whitespace-pre-line" aria-label="Notification" />
             </ProductProvider>
           </I18nProvider>
         </ThemeProvider>

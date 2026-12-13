@@ -77,7 +77,10 @@ export default function UnresolvedSalesBanner() {
         <ul className="max-h-44 space-y-1 overflow-y-auto px-4 pb-2">
           {failures.map((failure) => (
             <li key={failure.invoice_name} className="flex items-start gap-3">
-              <span className="flex-1 break-words">{describeUnresolvedFailure(failure)}</span>
+              <span className="flex-1 break-words">
+                {describeUnresolvedFailure(failure)}
+                {failure.action && <span className="block font-semibold">To fix: {failure.action}</span>}
+              </span>
               <button
                 type="button"
                 onClick={() => retry(failure.invoice_name)}

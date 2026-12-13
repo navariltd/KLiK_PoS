@@ -358,6 +358,8 @@ export default function InvoiceViewPage() {
   const queueInvoice = invoice as typeof invoice & {
     queue_status?: string;
     queue_error?: string;
+  queue_why?: string;
+  queue_action?: string;
   };
   const isDraftInvoice = isDraftInvoiceStatus(invoice.status);
 
@@ -957,7 +959,10 @@ export default function InvoiceViewPage() {
                     <div>
                       <div className="font-semibold">Invoice submission failed</div>
                       <div className="mt-1 whitespace-pre-wrap break-words">
-                        {queueInvoice.queue_error || "No failure reason was recorded for this invoice."}
+                        {queueInvoice.queue_why || queueInvoice.queue_error || "No failure reason was recorded for this invoice."}
+                        {queueInvoice.queue_action && (
+                          <div className="mt-1 font-semibold">To fix: {queueInvoice.queue_action}</div>
+                        )}
                       </div>
                     </div>
                   </div>

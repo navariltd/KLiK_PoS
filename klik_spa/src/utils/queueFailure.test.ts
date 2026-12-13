@@ -168,3 +168,16 @@ describe("watchQueuedCheckout", () => {
     expect(getStatus).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("why and To fix", () => {
+  it("describeUnresolvedFailure prefers why", () => {
+    expect(describeUnresolvedFailure({ invoice_name: "M/1", why: "W.", error: "raw" })).toBe("M/1 — W.");
+  });
+  it("formatQueueFailure adds the action line", () => {
+    expect(formatQueueFailure({ invoice_name: "M/1", why: "W.", action: "Fix." })).toBe("Invoice M/1 was not submitted: W.\nTo fix: Fix.");
+  });
+  it("watchQueuedCheckout passes why and action through", async () => {
+    const getStatus = vi.fn().mockResolvedValue({ checkout_status: "failed", invoice_name: "M/1", message: "m", why: "W.", action: "Fix." });
+    expect(await watchQueuedCheckout("r", getStatus)).toMatchObject({ why: "W.", action: "Fix." });
+  });
+});
