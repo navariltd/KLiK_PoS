@@ -39,6 +39,11 @@ RULES = [
 		"Pick another batch, or ask a manager to check the item's batches.",
 	),
 	(
+		r"Batch No (?P<batch>.+?) of an Item (?P<item>.+?) has negative stock of quantity (?P<qty>-?[\d.,]+) in the warehouse (?P<warehouse>.+)",
+		"Batch {batch} of {item} has run out in {warehouse}.",
+		"Pick another batch, or ask a manager to check the item's batches.",
+	),
+	(
 		r"Credit limit has been crossed for customer (?P<customer>.+?) \((?P<used>[\d.,]+)/(?P<limit>[\d.,]+)\)",
 		"{customer} has reached their credit limit ({used} of {limit}).",
 		"Take payment now, or ask a manager to raise the limit.",
@@ -100,7 +105,7 @@ def explain(error, doc=None):
 	"""`error`: an exception or text. `doc`: the invoice/order or its name, for the warehouse."""
 	if isinstance(error, frappe.PermissionError):
 		return {
-			"why": frappe.flags.get("error_message") or str(error) or "You do not have permission for this.",
+			"why": strip_html_tags(frappe.flags.get("error_message") or str(error)) or "You do not have permission for this.",
 			"action": "Ask a manager to check your role.",
 		}
 	if isinstance(error, frappe.QueryDeadlockError | frappe.QueryTimeoutError):
@@ -126,14 +131,17 @@ def _context(groups, text, doc):
 	doc = _load(doc)
 	ctx = {k: (v or "").strip() for k, v in groups.items()}
 	item = ctx.get("item")
-	row = _row_for(item, doc) if item else None
+	rows = _rows_for(item, doc) if item else []
+	row = rows[0] if rows else None
 	if not ctx.get("warehouse"):
 		ctx["warehouse"] = (row or {}).get("warehouse") or (doc.get("set_warehouse") if doc else None) or THIS_SHOP
 	found = _DATE.search(text)
 	ctx["date"] = found.group(0) if found else "this date"
 	if ctx.get("qty"):
 		short = ctx["qty"]
-		need = (row or {}).get("qty")
+		# Only trust the row qty when it is the whole story: one row, in stock units.
+		single = len(rows) == 1 and frappe.utils.flt(row.get("conversion_factor") or 1) == 1
+		need = row.get("qty") if single else None
 		if need is not None and frappe.utils.flt(need) >= frappe.utils.flt(short.replace(",", "")):
 			ctx["stock_line"] = "Only {:g} of {} in {}; this sale needs {:g}.".format(
 				frappe.utils.flt(need) - frappe.utils.flt(short.replace(",", "")),
@@ -143,11 +151,11 @@ def _context(groups, text, doc):
 			)
 		else:
 			ctx["stock_line"] = f"{item} in {ctx['warehouse']} is short by {short}."
-	rows = re.search(r"[Rr]ow(?:\(s\)|s)? #?(\d[\d, ]*\d|\d)", text)
-	if re.search(r"Net total of this sale", text) or not rows:
+	numbered = re.search(r"[Rr]ow(?:\(s\)|s)? #?(\d[\d, ]*\d|\d)", text)
+	if re.search(r"Net total of this sale", text) or not numbered:
 		ctx["price_line"] = "This sale is priced below the minimum selling price."
 	else:
-		ctx["price_line"] = f"Row(s) {rows.group(1)} are priced below the minimum selling price."
+		ctx["price_line"] = f"Row(s) {numbered.group(1)} are priced below the minimum selling price."
 	return ctx
 
 
@@ -161,7 +169,9 @@ def _load(doc):
 			continue
 
 
-def _row_for(item, doc):
-	for row in (doc.get("items") if doc else None) or []:
-		if item in (row.get("item_code"), row.get("item_name")):
-			return row
+def _rows_for(item, doc):
+	return [
+		row
+		for row in (doc.get("items") if doc else None) or []
+		if item in (row.get("item_code"), row.get("item_name"))
+	]

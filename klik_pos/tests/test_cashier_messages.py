@@ -61,6 +61,31 @@ class TestCashierMessages(IntegrationTestCase):
 		)
 		self.assertEqual(explain(raw)["why"], "DL-1 in MBITA - GESA is short by 2.")
 
+	def test_negative_stock_is_short_by_when_the_item_is_on_two_rows_or_another_uom(self):
+		raw = "2 units of DL-1 needed in MBITA - GESA to complete this transaction."
+		two = _doc(qty=3)
+		two["items"].append(frappe._dict(item_code="DL-1", item_name="X", warehouse="MBITA - GESA", qty=1))
+		self.assertEqual(explain(raw, two)["why"], "DL-1 in MBITA - GESA is short by 2.")
+		box = _doc(qty=3)
+		box["items"][0]["conversion_factor"] = 12
+		self.assertEqual(explain(raw, box)["why"], "DL-1 in MBITA - GESA is short by 2.")
+
+	def test_batch_negative_stock(self):
+		raw = (
+			"Batch No <strong>B-1</strong> of an Item <strong>DL-1</strong>\n\t\t\t\thas negative stock\n"
+			"\t\t\t\tof quantity <strong>-2.0</strong> in the\n\t\t\t\twarehouse MBITA - GESA"
+		)
+		out = explain(raw)
+		self.assertEqual(out["why"], "Batch B-1 of DL-1 has run out in MBITA - GESA.")
+		self.assertEqual(out["action"], "Pick another batch, or ask a manager to check the item's batches.")
+
+	def test_permission_message_is_cleaned_of_html(self):
+		frappe.flags.error_message = "Not permitted to read <b>Customer</b> X"
+		try:
+			self.assertEqual(explain(frappe.PermissionError())["why"], "Not permitted to read Customer X")
+		finally:
+			frappe.flags.error_message = None
+
 	def test_reserved_stock(self):
 		raw = "5 units of DL-1 needed in MBITA - GESA on 2026-12-13 10:00:00 to complete this transaction."
 		out = explain(raw)
