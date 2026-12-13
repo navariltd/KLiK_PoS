@@ -956,7 +956,7 @@ class TestRestrictedSalesUser(FrappeTestCase):
 		# Guard the other premise: the block must come from the price rule, not from a
 		# permission error or a broken fixture.
 		response = self._blocked_at(PRICE_FLOOR / 5)
-		self.assertIn("lower than its", response["message"])
+		self.assertIn("priced below what it cost", response["message"])
 		self.assertIsNone(response.get("invoice_name"))
 
 	def test_a_blocked_sale_does_not_burn_a_receipt_number(self):

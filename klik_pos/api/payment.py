@@ -6,7 +6,7 @@ from frappe.utils import flt, getdate, nowdate
 
 from klik_pos.api.cashier_scope import assert_may_collect, restricted_to_own
 from klik_pos.api.sales_invoice import get_current_pos_opening_entry
-from klik_pos.klik_pos.utils import get_current_pos_profile
+from klik_pos.klik_pos.utils import error_reason, get_current_pos_profile
 from klik_pos.api.sql_builder import apply_sql_permissions
 
 
@@ -298,7 +298,7 @@ def create_customer_payment_entry(
 			title="Create Customer Payment Entry Error",
 			message=frappe.get_traceback(),
 		)
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -400,7 +400,7 @@ def get_outstanding_sales_invoices(limit=100, start=0, search="", from_date=None
 			title="Get Outstanding Sales Invoices Error",
 			message=frappe.get_traceback(),
 		)
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -476,7 +476,7 @@ def get_unallocated_customer_payment_entries(limit=100, start=0, search=""):
 			title="Get Unallocated Customer Payment Entries Error",
 			message=frappe.get_traceback(),
 		)
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -589,7 +589,7 @@ def reconcile_payment_entry_with_invoice(payment_entry, sales_invoice, allocated
 			title="Reconcile Payment Entry With Invoice Error",
 			message=frappe.get_traceback(),
 		)
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -654,7 +654,7 @@ def get_all_mode_of_payment():
 		return mode_of_payments
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Fetch Mode of Payment Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -708,7 +708,7 @@ def get_opening_entry_payment_summary():
 			title="Get Opening Entry Payment Summary Error",
 			message=frappe.get_traceback(),
 		)
-		return _error_response(str(e))
+		return _error_response(error_reason(e))
 
 
 def _hides_expected_amount(pos_profile):

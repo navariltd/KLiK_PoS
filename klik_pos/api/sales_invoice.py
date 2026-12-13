@@ -14,6 +14,7 @@ from frappe.utils import cint, flt, fmt_money, getdate, nowdate, strip_html_tags
 
 from klik_pos.api.customer_credit import apply_customer_credit, validate_allocations
 from klik_pos.api.payment_rows import mode_label
+from klik_pos.cashier_messages import as_text, explain
 from klik_pos.klik_pos.utils import error_reason, get_current_pos_profile, requested_warehouse
 from klik_pos.overrides.loss_of_sale import PROFILE_FLAG as LOS_PROFILE_FLAG, split_cart_items
 
@@ -353,7 +354,11 @@ def _abort_checkout(state, error):
 	frappe.log_error(frappe.get_traceback(), "Submit Invoice Error")
 
 	# 4. RESPOND
-	response = {"success": False, "message": error_reason(error)}
+	explained = explain(error, state.invoice_name)
+	if explained["action"] and frappe.local.message_log:
+		# The popup frappe shows from the message log gets the same wording as the response.
+		frappe.local.message_log[-1]["message"] = as_text(explained)
+	response = {"success": False, "message": as_text(explained), **explained}
 	if state.checkout_request_id:
 		response["checkout_request_id"] = state.checkout_request_id
 	if state.invoice_name:
@@ -388,9 +393,14 @@ def _existing_checkout_response(doc, checkout_request_id=None):
 		"payment_entry": None,
 	}
 	if state == "failed":
-		response["message"] = getattr(doc, "queue_error", None) or _(
-			"This checkout already created invoice {0}, but its submission failed. Retry it from Invoice History."
-		).format(doc.name)
+		stored = getattr(doc, "queue_error", None)
+		if stored:
+			explained = explain(stored, doc)
+			response.update(explained, message=as_text(explained))
+		else:
+			response["message"] = _(
+				"This checkout already created invoice {0}, but its submission failed. Retry it from Invoice History."
+			).format(doc.name)
 	return response
 
 
@@ -404,18 +414,24 @@ def _checkout_request_response(request):
 		if request.status == "Failed":
 			response["success"] = False
 			response["checkout_status"] = "failed"
-			response["message"] = request.error_message or _(
-				"This checkout created invoice {0}, but submission failed. Retry it from Invoice History."
-			).format(request.sales_invoice)
+			if request.error_message:
+				explained = explain(request.error_message, request.sales_invoice)
+				response.update(explained, message=as_text(explained))
+			else:
+				response["message"] = _(
+					"This checkout created invoice {0}, but submission failed. Retry it from Invoice History."
+				).format(request.sales_invoice)
 		return response
 
 	if request.status == "Failed":
+		explained = explain(request.error_message or _("The previous checkout attempt failed."))
 		return {
 			"success": False,
 			"idempotent_replay": True,
 			"checkout_status": "failed",
 			"checkout_request_id": request.name,
-			"message": request.error_message or _("The previous checkout attempt failed."),
+			"message": as_text(explained),
+			**explained,
 		}
 
 	# Claimed but no document yet: the first call is still in flight, or died before it
@@ -1365,10 +1381,12 @@ def _notify_queue_failure(invoice_doc, requested_by, error_message):
 	# Log and email below record that it never posted - neither of which is in front of
 	# someone standing at a counter. after_commit so the alert cannot precede the failure
 	# actually being recorded on the invoice.
+	explained = explain(error_message, invoice_doc)
 	payload = {
 		"invoice_name": invoice_doc.name,
 		"customer": invoice_doc.customer_name or invoice_doc.customer,
-		"error": _truncate_queue_error(error_message),
+		"error": _truncate_queue_error(as_text(explained)),
+		**explained,
 	}
 
 	# Managers as well as the cashier: a supervisor should not learn about a failed sale from
@@ -1393,7 +1411,7 @@ def _notify_queue_failure(invoice_doc, requested_by, error_message):
 	body = (
 		f"Invoice <b>{invoice_doc.name}</b> failed in the background queue."
 		f"<br><br><b>Customer:</b> {invoice_doc.customer_name or invoice_doc.customer}"
-		f"<br><b>Error:</b> {_truncate_queue_error(error_message)}"
+		f"<br><b>Error:</b> {_truncate_queue_error(as_text(explained))}"
 	)
 
 	try:
@@ -2098,6 +2116,11 @@ def get_invoice_details(invoice_id):
 			"User", invoice_data.get("owner"), "full_name"
 		) or invoice_data.get("owner")
 		invoice_data["cashier_name"] = cashier_name
+
+		if str(invoice_data.get("queue_status") or "").lower() == QUEUE_STATUSES["failed"].lower():
+			explained = explain(invoice_data.get("queue_error"), invoice)
+			invoice_data["queue_why"] = explained["why"]
+			invoice_data["queue_action"] = explained["action"]
 
 		# Ceiling for a cash refund on this invoice. 0 for a credit sale, so the return dialog can
 		# show a credit note instead of offering money back. Derived here so the UI never has to
@@ -2970,6 +2993,7 @@ def get_unresolved_queue_failures():
 		# it has twenty is the same silent truncation this banner exists to prevent.
 		total = frappe.db.count("Sales Invoice", filters)
 
+		explained = {row.name: explain(row.queue_error, row.name) for row in invoices}
 		return {
 			"success": True,
 			"count": total,
@@ -2982,7 +3006,9 @@ def get_unresolved_queue_failures():
 					"currency": row.currency,
 					# Stripped on read as well as on write: errors stored before the write-side
 					# strip landed still carry markup, and this text is rendered as text.
-					"error": _truncate_queue_error(row.queue_error),
+					"error": _truncate_queue_error(as_text(explained[row.name])),
+					"why": explained[row.name]["why"],
+					"action": explained[row.name]["action"],
 					"attempts": int(row.queue_attempts or 0),
 					"failed_at": str(row.modified) if row.modified else None,
 				}
@@ -3025,7 +3051,7 @@ def retry_failed_sales_invoice(invoice_name):
 			# Back to Failed with the reason, not Queued with no job behind it.
 			_update_queue_fields(doc, QUEUE_STATUSES["failed"], error_message=str(reserve_error))
 			doc.save(ignore_permissions=True)
-			return {"success": False, "message": str(reserve_error)}
+			return {"success": False, "message": error_reason(reserve_error, doc)}
 
 		frappe.enqueue(
 			"klik_pos.api.sales_invoice.process_queued_sales_invoice",
@@ -3038,7 +3064,7 @@ def retry_failed_sales_invoice(invoice_name):
 		return {"success": True, "queue_status": doc.queue_status}
 
 	except Exception as e:
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -5207,7 +5233,7 @@ def return_sales_invoice(invoice_name):
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Return Invoice Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def _needs_shift_check(doc):
@@ -6003,7 +6029,7 @@ def create_partial_return(
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Partial Return Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def _voucher_of(return_doc, precision):
@@ -6068,7 +6094,7 @@ def create_multi_invoice_return(return_data):
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Multi Invoice Return Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def delete_draft_invoices_for_opening_entry(opening_entry_name):

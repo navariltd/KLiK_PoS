@@ -22,6 +22,7 @@ from klik_pos.api.sales_invoice import (
     resolve_selling_price_list,
     set_line_price_list,
 )
+from klik_pos.klik_pos.utils import error_reason
 from klik_pos.overrides.loss_of_sale import LOS_FIELD, PROFILE_FLAG as LOS_PROFILE_FLAG, split_held_items
 
 # ---------------------------------------------------------------------------
@@ -649,7 +650,7 @@ def create_held_order(data):
         # The Error Log row must be written after the rollback or it is discarded with it.
         frappe.db.rollback()
         frappe.log_error(frappe.get_traceback(), "Create Held Order Error")
-        return {"success": False, "message": str(e)}
+        return {"success": False, "message": error_reason(e)}
 
 
 def _mpesa_fields(so):
@@ -745,7 +746,7 @@ def get_held_order_details(order_id):
 
     except Exception as e:
         frappe.log_error(frappe.get_traceback(), "Get Held Order Details Error")
-        return {"success": False, "message": str(e)}
+        return {"success": False, "message": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -773,7 +774,7 @@ def apply_held_order_action(order_id, action):
     except Exception as e:
         frappe.db.rollback()
         frappe.log_error(frappe.get_traceback(), "Held Order Workflow Action Error")
-        return {"success": False, "message": str(e)}
+        return {"success": False, "message": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -803,7 +804,7 @@ def delete_held_order(order_id):
         return _gone_response(order_id, f"Order {order_id} not found.")
     except Exception as e:
         frappe.log_error(frappe.get_traceback(), f"Delete Held Order Error: {order_id}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": error_reason(e)}
 
 
 def _till_allows_other_cashiers():
@@ -1023,7 +1024,7 @@ def get_held_orders(limit=50, start=0, search="", skip_opening_entry_filter=Fals
 
     except Exception as e:
         frappe.log_error(frappe.get_traceback(), "Get Held Orders Error")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -1086,7 +1087,7 @@ def _checkout_held_order(order_id, data=None):
 
         _raise_lock_race(e)
         frappe.log_error(frappe.get_traceback(), f"Checkout Held Order Error: {order_id}")
-        return {"success": False, "message": str(e)}
+        return {"success": False, "message": error_reason(e)}
 
 
 # ---------------------------------------------------------------------------

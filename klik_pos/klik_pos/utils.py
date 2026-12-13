@@ -18,17 +18,11 @@ def _till_cache():
 	return frappe.local.klik_till_cache
 
 
-def error_reason(error):
-	"""What went wrong, for the cashier. A bare PermissionError has no message of its own, so
-	"Failed to create POS Opening Entry: {0}" used to end in nothing."""
-	if isinstance(error, frappe.QueryTimeoutError | frappe.QueryDeadlockError):
-		# A raw "(1205, 'Lock wait timeout exceeded...')" means nothing at the counter.
-		return _("The system is busy with another update. Please try again in a moment.")
-	if str(error):
-		return str(error)
-	if isinstance(error, frappe.PermissionError):
-		return _("you do not have permission for this. Ask your manager to check your role.")
-	return error.__class__.__name__
+def error_reason(error, doc=None):
+	"""What went wrong and how to fix it, as one string for the cashier (see cashier_messages)."""
+	from klik_pos.cashier_messages import as_text, explain
+
+	return as_text(explain(error, doc))
 
 
 # The till's picked warehouse, sent with every request (klik_spa/src/utils/warehouseHeader.ts).
