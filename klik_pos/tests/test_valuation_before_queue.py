@@ -78,6 +78,10 @@ class TestRefuseMissingValuation(FrappeTestCase):
 		lookup = self._check(_sale(_row(allow_zero_valuation_rate=1)))
 		lookup.assert_not_called()
 
+	def test_skips_a_lost_sale_line_with_no_qty(self):
+		lookup = self._check(_sale(_row(qty=0)))
+		lookup.assert_not_called()
+
 	def test_skips_non_stock_items(self):
 		lookup = self._check(_sale(), non_stock=("LOCK",))
 		lookup.assert_not_called()
@@ -98,18 +102,20 @@ class TestRefuseMissingValuation(FrappeTestCase):
 		self.assertEqual(kwargs["company"], "Acme Ltd")
 		self.assertEqual(kwargs["currency"], "KES")
 
-	def test_runs_before_queuing(self):
+	def test_runs_before_queuing_or_submitting(self):
+		"""Both branches: a direct submit gets the checkout wording too, not ERPNext's refusal."""
 		source = inspect.getsource(sales_invoice._queue_sales_invoice)
-		self.assertLess(
-			source.index("_refuse_missing_valuation(doc)"), source.index("_mark_invoice_queued(doc")
-		)
+		check = source.index("_refuse_missing_valuation(doc)")
+		self.assertLess(check, source.index("if enable_background_submission:"))
+		self.assertLess(check, source.index("_mark_invoice_queued(doc"))
+		self.assertLess(check, source.index("doc.insert("))
 
-	def test_draft_submit_checks_before_queuing(self):
+	def test_draft_submit_checks_before_queuing_or_submitting(self):
 		source = inspect.getsource(sales_invoice._submit_draft_invoice)
-		self.assertLess(
-			source.index("_refuse_missing_valuation(invoice_doc)"),
-			source.index("_mark_invoice_queued(invoice_doc"),
-		)
+		check = source.index("_refuse_missing_valuation(invoice_doc)")
+		self.assertLess(check, source.index("if enable_background_submission:"))
+		self.assertLess(check, source.index("_mark_invoice_queued(invoice_doc"))
+		self.assertLess(check, source.index("invoice_doc.submit()"))
 
 	def test_retry_refused_for_missing_cost_leaves_invoice_failed(self):
 		inv = _sale(docstatus=0, queue_status="Failed", queue_error="old")
@@ -123,6 +129,10 @@ class TestRefuseMissingValuation(FrappeTestCase):
 		):
 			result = retry_failed_sales_invoice("INV-1")
 		self.assertFalse(result["success"])
-		self.assertIn("To fix:", result["message"])
+		# An existing failed invoice: no cart to remove the item from or to hold.
+		self.assertIn(
+			"To fix: A manager receives or transfers DRAWER LOCK into MBITA, or sets the Valuation Rate on the item. Then Retry.",
+			result["message"],
+		)
 		update.assert_not_called()
 		self.assertEqual((inv.queue_status, inv.queue_error), ("Failed", "old"))

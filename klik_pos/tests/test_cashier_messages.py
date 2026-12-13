@@ -13,6 +13,12 @@ RAW_VALUATION = (
 )
 
 
+def _link(doctype, name, title=None):
+	"""frappe.get_desk_link's output: "Item DL-1: DRAWER LOCK" with a title, "Warehouse W" without."""
+	label = f"{doctype} {name}: {title}" if title else f"{doctype} {name}"
+	return f'<a href="/desk/{doctype.lower()}/{name}" style="font-weight: bold;">{label}</a>'
+
+
 def _doc(qty=3):
 	return frappe._dict(
 		set_warehouse=None,
@@ -45,21 +51,30 @@ class TestCashierMessages(IntegrationTestCase):
 		self.assertIn("at this shop", explain(RAW_VALUATION, "NO-SUCH-INVOICE")["why"])
 
 	def test_negative_stock_says_what_is_available(self):
+		# As stock_ledger.py words it: get_desk_link("Item", ..., show_title_with_name=True).
 		raw = (
-			'<strong>2</strong> units of <a href="/app/item/DL-1">DL-1: DRAWER LOCK XIAO BOSHI</a> needed in '
-			'<a href="/app/warehouse/MBITA - GESA">MBITA - GESA</a> to complete this transaction.'
+			f"<strong>2</strong> units of {_link('Item', 'DL-1', 'DRAWER LOCK XIAO BOSHI')} needed in "
+			f"{_link('Warehouse', 'MBITA - GESA')} to complete this transaction."
 		)
-		raw = raw.replace("DL-1: DRAWER LOCK XIAO BOSHI", "DL-1")
 		out = explain(frappe.exceptions.ValidationError(raw), _doc(qty=3))
-		self.assertEqual(out["why"], "Only 1 of DL-1 in MBITA - GESA; this sale needs 3.")
+		self.assertEqual(out["why"], "Only 1 of DRAWER LOCK XIAO BOSHI in MBITA - GESA; this sale needs 3.")
 		self.assertEqual(out["action"], "Sell fewer, or ask a manager to receive or transfer stock.")
 
 	def test_negative_stock_without_doc_says_short_by(self):
 		raw = (
-			"2 units of DL-1 needed in MBITA - GESA on 2026-12-13 10:00:00 for "
-			"Sales Invoice M/SI/00106 to complete this transaction."
+			f"2 units of {_link('Item', 'DL-1', 'DRAWER LOCK')} needed in {_link('Warehouse', 'MBITA - GESA')} "
+			f"on 2026-12-13 10:00:00 for {_link('Sales Invoice', 'M/SI/00106')} to complete this transaction."
 		)
-		self.assertEqual(explain(raw)["why"], "DL-1 in MBITA - GESA is short by 2.")
+		self.assertEqual(explain(raw)["why"], "DRAWER LOCK in MBITA - GESA is short by 2.")
+
+	def test_negative_stock_item_without_a_title_and_batch_links(self):
+		raw = f"2 units of {_link('Item', 'DL-1')} needed in {_link('Warehouse', 'MBITA - GESA')} to complete this transaction."
+		self.assertEqual(explain(raw, _doc(qty=3))["why"], "Only 1 of DL-1 in MBITA - GESA; this sale needs 3.")
+		raw = (
+			f"2 units of {_link('Batch', 'B-1')} needed in {_link('Warehouse', 'MBITA - GESA')} "
+			f"on 2026-12-13 10:00:00 for {_link('Sales Invoice', 'M/SI/00106')} to complete this transaction."
+		)
+		self.assertEqual(explain(raw)["why"], "B-1 in MBITA - GESA is short by 2.")
 
 	def test_negative_stock_is_short_by_when_the_item_is_on_two_rows_or_another_uom(self):
 		raw = "2 units of DL-1 needed in MBITA - GESA to complete this transaction."
@@ -79,6 +94,14 @@ class TestCashierMessages(IntegrationTestCase):
 		self.assertEqual(out["why"], "Batch B-1 of DL-1 has run out in MBITA - GESA.")
 		self.assertEqual(out["action"], "Pick another batch, or ask a manager to check the item's batches.")
 
+	def test_klik_worded_permission_error_beats_a_stale_flag(self):
+		frappe.flags.error_message = "Not permitted to read Customer X"
+		try:
+			out = explain(frappe.PermissionError("Only a manager can close this shift."))
+		finally:
+			frappe.flags.error_message = None
+		self.assertEqual(out["why"], "Only a manager can close this shift.")
+
 	def test_permission_message_is_cleaned_of_html(self):
 		frappe.flags.error_message = "Not permitted to read <b>Customer</b> X"
 		try:
@@ -87,10 +110,13 @@ class TestCashierMessages(IntegrationTestCase):
 			frappe.flags.error_message = None
 
 	def test_reserved_stock(self):
-		raw = "5 units of DL-1 needed in MBITA - GESA on 2026-12-13 10:00:00 to complete this transaction."
+		raw = (
+			f"5 units of {_link('Item', 'DL-1', 'DRAWER LOCK')} needed in {_link('Warehouse', 'MBITA - GESA')} "
+			"on 2026-12-13 10:00:00 to complete this transaction."
+		)
 		out = explain(raw)
-		self.assertEqual(out["why"], "DL-1 in MBITA - GESA is held for other orders that are not finished.")
-		self.assertEqual(out["action"], "Finish or cancel the held sales of DL-1, or ask a manager to receive stock.")
+		self.assertEqual(out["why"], "DRAWER LOCK in MBITA - GESA is held for other orders that are not finished.")
+		self.assertEqual(out["action"], "Finish or cancel the held sales of DRAWER LOCK, or ask a manager to receive stock.")
 
 	def test_batch_missing(self):
 		out = explain("At row 1: Batch No is mandatory for Item DL-1")
@@ -104,7 +130,21 @@ class TestCashierMessages(IntegrationTestCase):
 		)
 		out = explain(raw)
 		self.assertEqual(out["why"], "ACME Ltd has reached their credit limit (1500.0 of 1000.0).")
-		self.assertEqual(out["action"], "Take payment now, or ask a manager to raise the limit.")
+		self.assertEqual(out["action"], "Take payment now, or hold the order. A manager can raise the limit.")
+
+	def test_credit_limit_names_the_credit_controllers(self):
+		# customer.check_credit_limit's list, as _refuse_crossing_credit_limit passes it on.
+		raw = (
+			"Credit limit has been crossed for customer ACME Ltd (1500.0/1000.0)<br><br>Please contact any of "
+			"the following users to extend the credit limits for ACME Ltd: <br><br><ul><li>Jane Doe "
+			"(jane@example.com)<li>Sam Roe (sam@example.com)</li></ul><br>Hold the order instead, or take payment."
+		)
+		out = explain(raw)
+		self.assertEqual(out["why"], "ACME Ltd has reached their credit limit (1500.0 of 1000.0).")
+		self.assertEqual(
+			out["action"],
+			"Take payment now, or hold the order. To raise the limit, ask Jane Doe (jane@example.com) or Sam Roe (sam@example.com).",
+		)
 
 	def test_price_floor_keeps_the_phrase_the_hold_button_matches(self):
 		out = explain("Row(s) 1, 3 are below the minimum selling price. Use Request Price Approval before submitting.")
@@ -123,7 +163,23 @@ class TestCashierMessages(IntegrationTestCase):
 			self.assertIn(rows, out["why"], raw)
 		self.assertEqual(
 			explain("Net total of this sale should be at least <b>900</b>.")["why"],
-			"This sale is priced below the minimum selling price.",
+			"This sale is priced below the minimum selling price (the total must be at least 900).",
+		)
+
+	def test_price_floor_names_the_lowest_price_allowed(self):
+		# pos_list_floor's hard block: one line per row, joined with <br>.
+		raw = (
+			"Row 1 (Drawer lock): price should be at least <strong>KES 50.00</strong><br>"
+			"Row 3 (Door pin): price should be at least <strong>KES 1,020.50</strong>"
+		)
+		self.assertEqual(
+			explain(raw)["why"],
+			"Row(s) 1, 3 are priced below the minimum selling price "
+			"(row 1 must be at least KES 50.00; row 3 must be at least KES 1,020.50).",
+		)
+		self.assertEqual(
+			explain("Row #4 (Drawer lock): Net selling rate should be at least <strong>50.00</strong>.")["why"],
+			"Row(s) 4 are priced below the minimum selling price (row 4 must be at least 50.00).",
 		)
 
 	def test_selling_rate_lower_than_cost(self):
@@ -135,16 +191,43 @@ class TestCashierMessages(IntegrationTestCase):
 		self.assertEqual(out["why"], "DRAWER LOCK is priced below what it cost.")
 		self.assertEqual(out["action"], "Use a higher price, or ask a manager.")
 
+	def _shift(self, texts, why, action):
+		for raw in texts:
+			self.assertEqual(explain(raw), {"why": why, "action": action}, raw)
+
 	def test_no_open_shift(self):
-		for raw in (
-			"No shift is open on Till 1. Open one instead.",
-			"No open shift. Open a shift before recording an expense.",
-			"Till T1 has 2 open shifts. A manager must close the extra shifts first.",
-			"Shift POS-OE-1 on T1 was opened on an earlier day. Join it and close it first.",
-		):
-			out = explain(raw)
-			self.assertEqual(out["why"], "No shift is open on this till for today.", raw)
-			self.assertEqual(out["action"], "Open a shift, or ask a manager to close yesterday's.")
+		self._shift(
+			(
+				"No shift is open on Till 1. Open one instead.",
+				"No open shift. Open a shift before recording an expense.",
+				"No open POS Opening Entry found for POS Profile <strong>Till 1</strong>.",
+			),
+			"No shift is open on this till.",
+			"Open a shift on this till.",
+		)
+
+	def test_several_open_shifts(self):
+		self._shift(
+			(
+				"Till T1 has 2 open shifts. A manager must close the extra shifts first.",
+				"Till T1 has 3 open shifts. Close each one before opening a new shift.",
+				"Till T1 has 2 open shifts. Only a manager can close POS-OE-1.",
+				"POS Profile - T1 has multiple open POS Opening Entries. Please close or cancel the existing entries before proceeding.",
+			),
+			"This till has more than one shift open.",
+			"A manager closes the extra shifts.",
+		)
+
+	def test_shift_opened_on_an_earlier_day(self):
+		self._shift(
+			(
+				"Shift POS-OE-1 on T1 was opened on an earlier day. Join it and close it first.",
+				"Your shift POS-OE-1 on T1 was opened on an earlier day. Close it before opening a new one.",
+				"POS Opening Entry - POS-OE-1 is outdated. Please close the POS and create a new POS Opening Entry.",
+			),
+			"This till's shift was opened on an earlier day.",
+			"Close that shift, or ask a manager to close it, then open today's.",
+		)
 
 	def test_mode_of_payment_without_account(self):
 		raw = 'Please set default Cash or Bank account in Mode of Payment <a href="/app/mode-of-payment/Mpesa">Mpesa</a>'
@@ -209,6 +292,10 @@ class TestCashierMessages(IntegrationTestCase):
 
 	def test_unknown_blank_error_names_its_class(self):
 		self.assertEqual(explain(frappe.ValidationError())["why"], "ValidationError")
+
+	def test_nothing_recorded_stays_empty(self):
+		for error in (None, ""):
+			self.assertEqual(explain(error), {"why": "", "action": None}, repr(error))
 
 	def test_explained_text_is_idempotent(self):
 		text = as_text({"why": "A.", "action": "B."})

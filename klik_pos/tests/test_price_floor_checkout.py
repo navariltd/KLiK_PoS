@@ -154,7 +154,7 @@ class TestPriceFloorCheckout(FrappeTestCase):
 		before = frappe.db.count("Sales Invoice", {"pos_profile": self.till})
 		result = queue_sales_invoice(self._payload())
 		self.assertFalse(result["success"])
-		self.assertIn("price should be at least", result["message"])
+		self.assertIn("must be at least", result["message"])
 		self.assertEqual(frappe.db.count("Sales Invoice", {"pos_profile": self.till}), before)
 
 	def test_wrong_pin_returns_not_ok(self):
@@ -190,7 +190,7 @@ class TestPriceFloorCheckout(FrappeTestCase):
 		payload["price_authorisation"] = token
 		result = queue_sales_invoice(payload)
 		self.assertFalse(result["success"])
-		self.assertIn("price should be at least", result["message"])
+		self.assertIn("must be at least", result["message"])
 
 	def test_ask_manager_holds_for_approval_and_the_approval_covers_checkout(self):
 		from unittest.mock import patch

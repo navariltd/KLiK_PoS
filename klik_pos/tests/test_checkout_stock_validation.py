@@ -84,7 +84,8 @@ class TestCheckoutStockValidation(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError) as caught:
 			_validate_reserved_stock_for_items(self._doc(qty=50))
 
-		self.assertIn("Insufficient stock", str(caught.exception))
+		self.assertIn("is free to sell", str(caught.exception))
+		self.assertNotIn("<strong>", str(caught.exception))
 
 	def test_an_oversell_is_blocked_when_the_site_does_not_reserve(self):
 		with self.assertRaises(frappe.ValidationError):

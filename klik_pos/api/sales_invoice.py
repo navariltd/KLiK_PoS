@@ -356,10 +356,7 @@ def _abort_checkout(state, error):
 	frappe.log_error(frappe.get_traceback(), "Submit Invoice Error")
 
 	# 4. RESPOND
-	explained = explain(error, state.invoice_name)
-	if explained["action"] and frappe.local.message_log:
-		# The popup frappe shows from the message log gets the same wording as the response.
-		frappe.local.message_log[-1]["message"] = as_text(explained)
+	explained = _explain_for_till(error, state.invoice_name)
 	response = {"success": False, "message": as_text(explained), **explained}
 	if state.checkout_request_id:
 		response["checkout_request_id"] = state.checkout_request_id
@@ -367,6 +364,23 @@ def _abort_checkout(state, error):
 		response["invoice_name"] = state.invoice_name
 		response["invoice_id"] = state.invoice_name
 	return response
+
+
+def _explain_for_till(error, doc=None):
+	"""explain(error), with the popup frappe shows from the message log given the same
+	wording. The entry rewritten is the one this error logged, not an unrelated msgprint."""
+	explained = explain(error, doc)
+	log = frappe.local.message_log
+	if explained["action"] and log:
+		exc_id = getattr(error, "__frappe_exc_id", None)
+		entry = (
+			next((m for m in log if isinstance(m, dict) and m.get("__frappe_exc_id") == exc_id), None)
+			if exc_id
+			else log[-1]
+		)
+		if entry is not None:
+			entry["message"] = as_text(explained)
+	return explained
 
 
 def _checkout_invoice_state(doc):
@@ -1314,8 +1328,8 @@ def _validate_reserved_stock_for_items(doc, exclude_invoice=None):
 						"Only {0} of {1} in {2} is free to sell ({3} is held for other orders); this sale needs {4}."
 					).format(
 						flt(first["available_qty"]),
-						frappe.bold(first["item_code"]),
-						frappe.bold(first["warehouse"]),
+						first["item_code"],
+						first["warehouse"],
 						flt(first["reserved_qty"]),
 						flt(first["required_qty"]),
 					),
@@ -2499,16 +2513,19 @@ def queue_sales_invoice(data):
 	return _retry_lock_race(_queue_sales_invoice, data)
 
 
-def _refuse_missing_valuation(doc):
+def _refuse_missing_valuation(doc, retry=False):
 	"""ERPNext refuses a stock sale with no cost price on submit - in the worker, after the
 	invoice has its number. Look the rate up here, while the checkout still rolls back, and
 	say what to do. get_valuation_rate(raise_error_if_no_rate=False) returns None for the
-	cases ERPNext would refuse."""
+	cases ERPNext would refuse. retry: the sale is an existing failed invoice, not a cart."""
 	if doc.get("is_return") or not doc.get("update_stock") or not erpnext.is_perpetual_inventory_enabled(doc.company):
 		return
 	currency = frappe.get_cached_value("Company", doc.company, "default_currency")
 	missing = []
+	items, warehouses = [], []
 	for row in doc.items:
+		if not flt(row.get("qty")):
+			continue  # a lost-sale line (qty 0) moves no stock, so ERPNext needs no rate for it
 		if row.get("allow_zero_valuation_rate") or not frappe.get_cached_value("Item", row.item_code, "is_stock_item"):
 			continue
 		warehouse = row.get("warehouse") or doc.get("set_warehouse")
@@ -2522,19 +2539,27 @@ def _refuse_missing_valuation(doc):
 			raise_error_if_no_rate=False,
 		)
 		if rate is None:
+			items.append(row.get("item_name") or row.item_code)
+			warehouses.append(warehouse)
 			missing.append(
 				_("{0} has no cost price at {1}.").format(row.get("item_name") or row.item_code, warehouse)
 			)
 	if missing:
+		if retry:
+			action = _(
+				"A manager receives or transfers {0} into {1}, or sets the Valuation Rate on the item. Then Retry."
+			).format(", ".join(dict.fromkeys(items)), ", ".join(dict.fromkeys(warehouses)))
+		else:
+			action = _(
+				"Remove the item, or Hold the sale. A manager then transfers stock in or sets the item's Valuation Rate, and the held sale can be checked out."
+			)
 		frappe.throw(
 			as_text(
 				{
 					"why": " ".join(missing)
 					+ " "
 					+ _("No stock of it has been received here, so the sale can't be recorded."),
-					"action": _(
-						"Remove the item, or Hold the sale. A manager then transfers stock in or sets the item's Valuation Rate, and the held sale can be checked out."
-					),
+					"action": action,
 				}
 			)
 		)
@@ -2694,9 +2719,12 @@ def _queue_sales_invoice(data, source_order=None):
 
 		_reserve_checkout_credit(doc, credit_rows)
 
+		# Both branches: a direct submit would otherwise be refused by ERPNext in words meant
+		# for a stored failure ("Then Retry"), not for a cart.
+		_refuse_missing_valuation(doc)
+
 		if enable_background_submission:
 			_refuse_crossing_credit_limit(doc)
-			_refuse_missing_valuation(doc)
 			_mark_invoice_queued(doc, frappe.session.user)
 			doc.save(ignore_permissions=True)
 			_refuse_unapproved_price_breach(doc)
@@ -3108,7 +3136,7 @@ def retry_failed_sales_invoice(invoice_name):
 			# marks the invoice Queued again, so a refusal leaves it exactly as it was.
 			doc.validate_pos_opening_entry()
 
-		_refuse_missing_valuation(doc)
+		_refuse_missing_valuation(doc, retry=True)
 
 		# Queued first: the Stock Reservation Entry override lets only a Queued or
 		# Processing klik draft reserve (klik_pos.overrides.stock_reservation_entry).
@@ -6559,6 +6587,9 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 
 		validate_required_salesperson(invoice_doc)
 
+		# Both branches, before anything is queued or submitted (see _queue_sales_invoice).
+		_refuse_missing_valuation(invoice_doc)
+
 		if enable_background_submission:
 			if _needs_shift_check(invoice_doc):
 				# A klik POS sale still needs exactly one Open shift on its till, opened
@@ -6567,8 +6598,6 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 				# invoice Queued or reserves stock for it. Nothing here has written
 				# anything yet, so a refusal leaves the draft exactly as it was.
 				invoice_doc.validate_pos_opening_entry()
-
-			_refuse_missing_valuation(invoice_doc)
 
 			_mark_invoice_queued(invoice_doc, frappe.session.user)
 			_apply_klik_invoice_flags(invoice_doc, is_submitted=False)
@@ -6667,4 +6696,4 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 		if draft_touched:
 			_rollback_to_savepoint("klik_submit_draft_invoice")
 		frappe.log_error(frappe.get_traceback(), f"Error submitting draft invoice {invoice_id}")
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": as_text(_explain_for_till(e, invoice_id))}

@@ -14,9 +14,11 @@ SEPARATOR = "\n\nTo fix: "
 THIS_SHOP = "this shop"
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4}")
 _NEEDED = r"(?P<qty>[\d.,]+) units of (?P<item>.+?) needed in (?P<warehouse>.+?)"
+# get_desk_link(show_title_with_name=True) reads "Item DL-1: DRAWER LOCK", "Warehouse MBITA - GESA".
+_LABEL = re.compile(r"^(?P<label>Item|Warehouse|Batch) ")
 
 # (pattern on HTML-stripped text, why, action). First match wins, so the narrow rules come first.
-# Templates use the pattern's named groups plus: warehouse, date, stock_line, price_line.
+# Templates use the pattern's named groups plus: warehouse, date, stock_line, price_line, credit_action.
 RULES = [
 	(
 		r"Valuation Rate for the Item (?P<item>.+?), is required",
@@ -46,7 +48,7 @@ RULES = [
 	(
 		r"Credit limit has been crossed for customer (?P<customer>.+?) \((?P<used>[\d.,]+)/(?P<limit>[\d.,]+)\)",
 		"{customer} has reached their credit limit ({used} of {limit}).",
-		"Take payment now, or ask a manager to raise the limit.",
+		"{credit_action}",
 	),
 	(
 		r"below the minimum selling price|Price approval needed for row|Net selling rate should be at least"
@@ -60,9 +62,19 @@ RULES = [
 		"Use a higher price, or ask a manager.",
 	),
 	(
-		r"No (?:shift is )?open shift|No shift is open|open shifts\b|opened on an earlier day",
-		"No shift is open on this till for today.",
-		"Open a shift, or ask a manager to close yesterday's.",
+		r"has \d+ open shifts|multiple open POS Opening Entries",
+		"This till has more than one shift open.",
+		"A manager closes the extra shifts.",
+	),
+	(
+		r"opened on an earlier day|POS Opening Entry - .+? is outdated",
+		"This till's shift was opened on an earlier day.",
+		"Close that shift, or ask a manager to close it, then open today's.",
+	),
+	(
+		r"No (?:shift is )?open shift|No shift is open|No open POS Opening Entry",
+		"No shift is open on this till.",
+		"Open a shift on this till.",
 	),
 	(
 		r"default Cash or Bank account in Mode of Payments? (?P<mode>.+)",
@@ -105,7 +117,9 @@ def explain(error, doc=None):
 	"""`error`: an exception or text. `doc`: the invoice/order or its name, for the warehouse."""
 	if isinstance(error, frappe.PermissionError):
 		return {
-			"why": strip_html_tags(frappe.flags.get("error_message") or str(error)) or "You do not have permission for this.",
+			# klik's own worded refusal first: a stale flag from an earlier check must not replace it.
+			"why": strip_html_tags(str(error) or frappe.flags.get("error_message") or "")
+			or "You do not have permission for this.",
 			"action": "Ask a manager to check your role.",
 		}
 	if isinstance(error, frappe.QueryDeadlockError | frappe.QueryTimeoutError):
@@ -122,16 +136,27 @@ def explain(error, doc=None):
 	for pattern, why, action in RULES:
 		found = pattern.search(text)
 		if found:
-			ctx = _context(found.groupdict(), text, doc)
+			ctx = _context(found.groupdict(), text, doc, raw)
 			return {"why": why.format(**ctx), "action": action.format(**ctx)}
-	return {"why": text or error.__class__.__name__, "action": None}
+	# Nothing recorded (None, "") stays empty so the till shows its own "no reason" line.
+	return {
+		"why": text or (error.__class__.__name__ if isinstance(error, BaseException) else ""),
+		"action": None,
+	}
 
 
-def _context(groups, text, doc):
+def _context(groups, text, doc, raw):
 	doc = _load(doc)
 	ctx = {k: (v or "").strip() for k, v in groups.items()}
+	code = None
+	for key in ("item", "warehouse", "batch"):
+		labelled = _LABEL.match(ctx.get(key) or "")
+		if labelled:
+			ctx[key] = ctx[key][labelled.end() :]
+			if labelled["label"] == "Item" and ": " in ctx[key]:
+				code, ctx[key] = ctx[key].split(": ", 1)
 	item = ctx.get("item")
-	rows = _rows_for(item, doc) if item else []
+	rows = _rows_for({item, code} - {None}, doc) if item else []
 	row = rows[0] if rows else None
 	if not ctx.get("warehouse"):
 		ctx["warehouse"] = (row or {}).get("warehouse") or (doc.get("set_warehouse") if doc else None) or THIS_SHOP
@@ -152,10 +177,33 @@ def _context(groups, text, doc):
 		else:
 			ctx["stock_line"] = f"{item} in {ctx['warehouse']} is short by {short}."
 	numbered = re.search(r"[Rr]ow(?:\(s\)|s)? #?(\d[\d, ]*\d|\d)", text)
-	if re.search(r"Net total of this sale", text) or not numbered:
+	# PowerPack names the floor ("price should be at least KES 50.00"); the cashier needs it.
+	amount = r"(\S*?\s?[\d,]+(?:\.\d+)?)"
+	floors = re.findall(
+		r"[Rr]ow #?(\d+) \([^)]*\): (?:Net selling rate|price) should be at least " + amount, text
+	)
+	total = re.search(r"Net total of this sale should be at least " + amount, text)
+	if total:
+		ctx["price_line"] = (
+			f"This sale is priced below the minimum selling price (the total must be at least {total.group(1)})."
+		)
+	elif floors:
+		rows = ", ".join(idx for idx, _floor in floors)
+		least = "; ".join(f"row {idx} must be at least {floor}" for idx, floor in floors)
+		ctx["price_line"] = f"Row(s) {rows} are priced below the minimum selling price ({least})."
+	elif re.search(r"Net total of this sale", text) or not numbered:
 		ctx["price_line"] = "This sale is priced below the minimum selling price."
 	else:
 		ctx["price_line"] = f"Row(s) {numbered.group(1)} are priced below the minimum selling price."
+	# ERPNext lists the credit controllers as <li> items; stripped, the names run together.
+	contacts = [strip_html_tags(c).strip() for c in re.findall(r"<li>(.*?)(?=<li>|</li>|</ul>)", raw, re.S)]
+	contacts = [c for c in contacts if c]
+	if contacts:
+		ctx["credit_action"] = (
+			f"Take payment now, or hold the order. To raise the limit, ask {' or '.join(contacts)}."
+		)
+	else:
+		ctx["credit_action"] = "Take payment now, or hold the order. A manager can raise the limit."
 	return ctx
 
 
@@ -169,9 +217,10 @@ def _load(doc):
 			continue
 
 
-def _rows_for(item, doc):
+def _rows_for(names, doc):
+	"""Rows whose code or name is one of `names`."""
 	return [
 		row
 		for row in (doc.get("items") if doc else None) or []
-		if item in (row.get("item_code"), row.get("item_name"))
+		if names & {row.get("item_code"), row.get("item_name")}
 	]

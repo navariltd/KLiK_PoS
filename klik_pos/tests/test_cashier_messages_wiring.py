@@ -8,6 +8,7 @@ from frappe.tests.utils import FrappeTestCase
 from klik_pos.api.sales_invoice import (
 	_CheckoutState,
 	_abort_checkout,
+	_submit_draft_invoice,
 	get_unresolved_queue_failures,
 )
 
@@ -30,6 +31,50 @@ class TestCashierMessagesWiring(FrappeTestCase):
 		self.assertIn("has no cost price", out["why"])
 		self.assertIn("Valuation Rate", out["action"])
 		self.assertTrue(out["error"])  # kept for older clients
+
+	def test_unresolved_failure_with_no_recorded_error_stays_empty(self):
+		row = frappe._dict(
+			name="SINV-X", customer="Walk In", customer_name="Walk In", grand_total=10,
+			currency="KES", queue_error="", queue_attempts=1, modified=None,
+		)
+		with patch("klik_pos.api.sales_invoice.frappe.get_all", return_value=[row]), patch(
+			"klik_pos.api.sales_invoice.frappe.db.count", return_value=1
+		):
+			out = get_unresolved_queue_failures()["invoices"][0]
+		# Empty, so the till falls back to its own "no reason was recorded" line.
+		self.assertEqual((out["why"], out["action"], out["error"]), ("", None, ""))
+
+	def test_abort_checkout_rewrites_the_errors_own_log_entry(self):
+		frappe.clear_messages()
+		frappe.msgprint("Earlier note")
+		try:
+			frappe.throw(RAW_VALUATION)
+		except frappe.ValidationError as e:
+			frappe.msgprint("Later note")
+			_abort_checkout(_CheckoutState(), e)
+		messages = [m["message"] for m in frappe.local.message_log]
+		self.assertEqual(messages[0], "Earlier note")
+		self.assertIn("To fix:", messages[1])
+		self.assertEqual(messages[2], "Later note")
+
+	def test_draft_submit_refusal_is_explained(self):
+		calls, real_get_doc = [], frappe.get_doc
+
+		def get_doc(*args, **kwargs):
+			if args[:2] != ("Sales Invoice", "SINV-X") and args[:2] != ("Sales Order", "SINV-X"):
+				return real_get_doc(*args, **kwargs)  # the Error Log the refusal is logged to
+			if not calls:
+				calls.append(args)
+				frappe.throw(RAW_VALUATION)
+			raise frappe.DoesNotExistError
+
+		frappe.clear_messages()
+		with patch("frappe.get_doc", side_effect=get_doc):
+			result = _submit_draft_invoice("SINV-X")
+		self.assertFalse(result["success"])
+		self.assertIn("has no cost price", result["error"])
+		self.assertIn("To fix:", result["error"])
+		self.assertIn("To fix:", frappe.local.message_log[-1]["message"])
 
 	def _abort(self, message):
 		frappe.clear_messages()

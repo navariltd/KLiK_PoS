@@ -355,7 +355,7 @@ class TestLossOfSale(FrappeTestCase):
 	def test_a_paid_oversell_is_still_refused(self):
 		response = self._sell([{"id": STOCKED, "quantity": 16, "los_qty": 0, "price": 100, "uom": "Nos"}])
 		self.assertFalse(response["success"])
-		self.assertIn("Insufficient stock", response["message"])
+		self.assertIn("is free to sell", response["message"])
 
 	def _rows(self, invoice_name):
 		return [
