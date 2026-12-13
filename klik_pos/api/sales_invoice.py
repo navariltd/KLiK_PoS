@@ -6520,6 +6520,8 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 				# anything yet, so a refusal leaves the draft exactly as it was.
 				invoice_doc.validate_pos_opening_entry()
 
+			_refuse_missing_valuation(invoice_doc)
+
 			_mark_invoice_queued(invoice_doc, frappe.session.user)
 			_apply_klik_invoice_flags(invoice_doc, is_submitted=False)
 			invoice_doc.save(ignore_permissions=True)

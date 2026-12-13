@@ -104,6 +104,13 @@ class TestRefuseMissingValuation(FrappeTestCase):
 			source.index("_refuse_missing_valuation(doc)"), source.index("_mark_invoice_queued(doc")
 		)
 
+	def test_draft_submit_checks_before_queuing(self):
+		source = inspect.getsource(sales_invoice._submit_draft_invoice)
+		self.assertLess(
+			source.index("_refuse_missing_valuation(invoice_doc)"),
+			source.index("_mark_invoice_queued(invoice_doc"),
+		)
+
 	def test_retry_refused_for_missing_cost_leaves_invoice_failed(self):
 		inv = _sale(docstatus=0, queue_status="Failed", queue_error="old")
 		with (
