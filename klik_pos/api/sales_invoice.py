@@ -5,9 +5,11 @@ import re
 import time
 from contextlib import contextmanager
 
+import erpnext
 import frappe
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.stock.get_item_details import get_item_details
+from erpnext.stock.stock_ledger import get_valuation_rate
 from frappe import _
 from frappe.exceptions import ValidationError
 from frappe.utils import cint, flt, fmt_money, getdate, nowdate, strip_html_tags
@@ -2485,6 +2487,47 @@ def queue_sales_invoice(data):
 	return _retry_lock_race(_queue_sales_invoice, data)
 
 
+def _refuse_missing_valuation(doc):
+	"""ERPNext refuses a stock sale with no cost price on submit - in the worker, after the
+	invoice has its number. Look the rate up here, while the checkout still rolls back, and
+	say what to do. get_valuation_rate(raise_error_if_no_rate=False) returns None for the
+	cases ERPNext would refuse."""
+	if doc.get("is_return") or not doc.get("update_stock") or not erpnext.is_perpetual_inventory_enabled(doc.company):
+		return
+	currency = frappe.get_cached_value("Company", doc.company, "default_currency")
+	missing = []
+	for row in doc.items:
+		if row.get("allow_zero_valuation_rate") or not frappe.get_cached_value("Item", row.item_code, "is_stock_item"):
+			continue
+		warehouse = row.get("warehouse") or doc.get("set_warehouse")
+		rate = get_valuation_rate(
+			row.item_code,
+			warehouse,
+			"Sales Invoice",
+			doc.name,
+			currency=currency,
+			company=doc.company,
+			raise_error_if_no_rate=False,
+		)
+		if rate is None:
+			missing.append(
+				_("{0} has no cost price at {1}.").format(row.get("item_name") or row.item_code, warehouse)
+			)
+	if missing:
+		frappe.throw(
+			as_text(
+				{
+					"why": " ".join(missing)
+					+ " "
+					+ _("No stock of it has been received here, so the sale can't be recorded."),
+					"action": _(
+						"Remove the item, or Hold the sale. A manager then transfers stock in or sets the item's Valuation Rate, and the held sale can be checked out."
+					),
+				}
+			)
+		)
+
+
 def _refuse_crossing_credit_limit(doc):
 	"""ERPNext checks the credit limit on submit. A queued sale is saved - its number taken -
 	before the worker submits it, so check here, while the checkout still rolls back
@@ -2641,6 +2684,7 @@ def _queue_sales_invoice(data, source_order=None):
 
 		if enable_background_submission:
 			_refuse_crossing_credit_limit(doc)
+			_refuse_missing_valuation(doc)
 			_mark_invoice_queued(doc, frappe.session.user)
 			doc.save(ignore_permissions=True)
 			_refuse_unapproved_price_breach(doc)
@@ -3037,6 +3081,8 @@ def retry_failed_sales_invoice(invoice_name):
 			# with a shift open today. Run this before anything below reserves stock or
 			# marks the invoice Queued again, so a refusal leaves it exactly as it was.
 			doc.validate_pos_opening_entry()
+
+		_refuse_missing_valuation(doc)
 
 		# Queued first: the Stock Reservation Entry override lets only a Queued or
 		# Processing klik draft reserve (klik_pos.overrides.stock_reservation_entry).
