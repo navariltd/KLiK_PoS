@@ -11,6 +11,8 @@ export interface QueueFailureEvent {
   invoice_name?: string;
   customer?: string;
   error?: string;
+  why?: string;
+  action?: string;
 }
 
 /** Matches the backend's QUEUE_FAILURE_EVENT in klik_pos/api/sales_invoice.py. */
@@ -21,6 +23,8 @@ interface CheckoutStatus {
   invoice_name?: string;
   invoice?: { customer?: string };
   message?: string;
+  why?: string;
+  action?: string;
 }
 
 /**
@@ -40,7 +44,7 @@ export async function watchQueuedCheckout(
     const status = await getStatus(requestId).catch(() => null);
     if (status?.checkout_status === "submitted") return null;
     if (status?.checkout_status === "failed") {
-      return { invoice_name: status.invoice_name, customer: status.invoice?.customer, error: status.message };
+      return { invoice_name: status.invoice_name, customer: status.invoice?.customer, error: status.message, why: status.why, action: status.action };
     }
   }
   return null;
@@ -70,13 +74,15 @@ export function stripHtml(value: string | null | undefined): string {
 export function formatQueueFailure(event: QueueFailureEvent | null | undefined): string {
   const invoice = event?.invoice_name?.trim();
   const customer = event?.customer?.trim();
-  const reason = stripHtml(event?.error);
+  const reason = stripHtml(event?.why || event?.error);
+  const action = stripHtml(event?.action);
 
   const subject = invoice
     ? `Invoice ${invoice}${customer ? ` for ${customer}` : ""} was not submitted`
     : "An invoice was not submitted";
 
-  return reason ? `${subject}: ${reason}` : `${subject}. No reason was recorded.`;
+  if (!reason) return `${subject}. No reason was recorded.`;
+  return `${subject}: ${reason}${action ? `\nTo fix: ${action}` : ""}`;
 }
 
 export interface UnresolvedQueueFailure {
@@ -85,6 +91,8 @@ export interface UnresolvedQueueFailure {
   grand_total?: number;
   currency?: string;
   error?: string;
+  why?: string;
+  action?: string;
   attempts?: number;
   failed_at?: string | null;
 }
@@ -115,6 +123,6 @@ export function describeUnresolvedFailure(failure: UnresolvedQueueFailure): stri
     parts.push(`${failure.currency ?? ""} ${failure.grand_total}`.trim());
   }
   const head = parts.join(" · ");
-  const reason = stripHtml(failure.error);
+  const reason = stripHtml(failure.why || failure.error);
   return reason ? `${head} — ${reason}` : head;
 }

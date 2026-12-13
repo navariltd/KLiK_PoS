@@ -66,6 +66,24 @@ class TestRefuseCrossingCreditLimit(FrappeTestCase):
 		(message,) = [m.get("message") for m in frappe.local.message_log]
 		self.assertRegex(message, r"\)<br><br>.*<br>Hold the order")
 
+	def test_the_till_reads_erpnexts_credit_controllers_as_who_to_ask(self):
+		from klik_pos.cashier_messages import explain
+
+		with (
+			patch(f"{CUSTOMER_MODULE}.get_credit_controller_users", return_value=["a@example.com", "b@example.com"]),
+			patch(
+				f"{CUSTOMER_MODULE}.get_formatted_email",
+				side_effect=lambda user: {"a@example.com": "Ann <a@example.com>", "b@example.com": "Ben <b@example.com>"}[user],
+			),
+			self.assertRaises(frappe.ValidationError) as caught,
+		):
+			self._check(_sale(55000), owing=110600)
+		out = explain(caught.exception)
+		self.assertEqual(
+			out["action"],
+			"Take payment now, or hold the order. To raise the limit, ask Ann (a@example.com) or Ben (b@example.com).",
+		)
+
 	def test_these_pass(self):
 		cases = {
 			"under the limit": (_sale(5000), 110600),

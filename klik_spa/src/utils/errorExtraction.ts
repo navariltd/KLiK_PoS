@@ -6,7 +6,7 @@
  */
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
-function cleanHtmlFromErrorMessage(message: string): string {
+function cleanHtmlPart(message: string): string {
   if (!message || typeof message !== 'string') {
     return message;
   }
@@ -44,13 +44,15 @@ function cleanHtmlFromErrorMessage(message: string): string {
     }
   }
 
-  // powerpack's desk wording points at a button the till's payment screen does not have.
-  const rows = cleanedMessage.match(/^Row\(s\) (.+?) are below the minimum selling price\. Use Request Price Approval before submitting\.?$/i);
-  if (rows) {
-    cleanedMessage = `Row(s) ${rows[1]} are below the minimum selling price. Hold the order, then use Request Price Approval in History > Held.`;
-  }
-
   return cleanedMessage;
+}
+
+// The server sends "why\n\nTo fix: action"; clean each part, keep the action on its own line.
+function cleanHtmlFromErrorMessage(message: string): string {
+  if (!message || typeof message !== 'string') {
+    return message;
+  }
+  return message.split(/\n\nTo fix: /).map(cleanHtmlPart).join('\nTo fix: ');
 }
 
 export function extractErrorMessage(result: unknown, defaultMessage: string = 'Operation failed'): string {

@@ -5,15 +5,18 @@ import re
 import time
 from contextlib import contextmanager
 
+import erpnext
 import frappe
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.stock.get_item_details import get_item_details
+from erpnext.stock.stock_ledger import get_valuation_rate
 from frappe import _
 from frappe.exceptions import ValidationError
 from frappe.utils import cint, flt, fmt_money, getdate, nowdate, strip_html_tags
 
 from klik_pos.api.customer_credit import apply_customer_credit, validate_allocations
 from klik_pos.api.payment_rows import mode_label
+from klik_pos.cashier_messages import as_text, explain
 from klik_pos.klik_pos.utils import error_reason, get_current_pos_profile, requested_warehouse
 from klik_pos.overrides.loss_of_sale import PROFILE_FLAG as LOS_PROFILE_FLAG, split_cart_items
 
@@ -353,13 +356,31 @@ def _abort_checkout(state, error):
 	frappe.log_error(frappe.get_traceback(), "Submit Invoice Error")
 
 	# 4. RESPOND
-	response = {"success": False, "message": error_reason(error)}
+	explained = _explain_for_till(error, state.invoice_name)
+	response = {"success": False, "message": as_text(explained), **explained}
 	if state.checkout_request_id:
 		response["checkout_request_id"] = state.checkout_request_id
 	if state.invoice_name:
 		response["invoice_name"] = state.invoice_name
 		response["invoice_id"] = state.invoice_name
 	return response
+
+
+def _explain_for_till(error, doc=None):
+	"""explain(error), with the popup frappe shows from the message log given the same
+	wording. The entry rewritten is the one this error logged, not an unrelated msgprint."""
+	explained = explain(error, doc)
+	log = frappe.local.message_log
+	if explained["action"] and log:
+		exc_id = getattr(error, "__frappe_exc_id", None)
+		entry = (
+			next((m for m in log if isinstance(m, dict) and m.get("__frappe_exc_id") == exc_id), None)
+			if exc_id
+			else log[-1]
+		)
+		if entry is not None:
+			entry["message"] = as_text(explained)
+	return explained
 
 
 def _checkout_invoice_state(doc):
@@ -388,9 +409,14 @@ def _existing_checkout_response(doc, checkout_request_id=None):
 		"payment_entry": None,
 	}
 	if state == "failed":
-		response["message"] = getattr(doc, "queue_error", None) or _(
-			"This checkout already created invoice {0}, but its submission failed. Retry it from Invoice History."
-		).format(doc.name)
+		stored = getattr(doc, "queue_error", None)
+		if stored:
+			explained = explain(stored, doc)
+			response.update(explained, message=as_text(explained))
+		else:
+			response["message"] = _(
+				"This checkout already created invoice {0}, but its submission failed. Retry it from Invoice History."
+			).format(doc.name)
 	return response
 
 
@@ -404,18 +430,24 @@ def _checkout_request_response(request):
 		if request.status == "Failed":
 			response["success"] = False
 			response["checkout_status"] = "failed"
-			response["message"] = request.error_message or _(
-				"This checkout created invoice {0}, but submission failed. Retry it from Invoice History."
-			).format(request.sales_invoice)
+			if request.error_message:
+				explained = explain(request.error_message, request.sales_invoice)
+				response.update(explained, message=as_text(explained))
+			else:
+				response["message"] = _(
+					"This checkout created invoice {0}, but submission failed. Retry it from Invoice History."
+				).format(request.sales_invoice)
 		return response
 
 	if request.status == "Failed":
+		explained = explain(request.error_message or _("The previous checkout attempt failed."))
 		return {
 			"success": False,
 			"idempotent_replay": True,
 			"checkout_status": "failed",
 			"checkout_request_id": request.name,
-			"message": request.error_message or _("The previous checkout attempt failed."),
+			"message": as_text(explained),
+			**explained,
 		}
 
 	# Claimed but no document yet: the first call is still in flight, or died before it
@@ -502,7 +534,14 @@ def _refuse_unapproved_price_breach(doc):
 	if not doc.meta.has_field("powerpack_price_breach"):
 		return
 	if cint(doc.get("powerpack_price_breach")) and not doc.get("powerpack_price_approved_rows"):
-		frappe.throw(_("Prices below the minimum need approval. Hold the order to request it."))
+		frappe.throw(
+			as_text(
+				{
+					"why": _("Some prices are below the minimum selling price."),
+					"action": _("Hold for approval, so a manager can approve the prices."),
+				}
+			)
+		)
 
 
 @contextmanager
@@ -1283,14 +1322,19 @@ def _validate_reserved_stock_for_items(doc, exclude_invoice=None):
 	if insufficient:
 		first = insufficient[0]
 		frappe.throw(
-			_(
-				"Insufficient stock for item {0} in warehouse {1}. Required: {2}, Available (after stock reservations): {3}, Reserved: {4}."
-			).format(
-				frappe.bold(first["item_code"]),
-				frappe.bold(first["warehouse"]),
-				flt(first["required_qty"]),
-				flt(first["available_qty"]),
-				flt(first["reserved_qty"]),
+			as_text(
+				{
+					"why": _(
+						"Only {0} of {1} in {2} is free to sell ({3} is held for other orders); this sale needs {4}."
+					).format(
+						flt(first["available_qty"]),
+						first["item_code"],
+						first["warehouse"],
+						flt(first["reserved_qty"]),
+						flt(first["required_qty"]),
+					),
+					"action": _("Sell fewer, or ask a manager to receive or transfer stock."),
+				}
 			)
 		)
 
@@ -1365,10 +1409,12 @@ def _notify_queue_failure(invoice_doc, requested_by, error_message):
 	# Log and email below record that it never posted - neither of which is in front of
 	# someone standing at a counter. after_commit so the alert cannot precede the failure
 	# actually being recorded on the invoice.
+	explained = explain(error_message, invoice_doc)
 	payload = {
 		"invoice_name": invoice_doc.name,
 		"customer": invoice_doc.customer_name or invoice_doc.customer,
-		"error": _truncate_queue_error(error_message),
+		"error": _truncate_queue_error(as_text(explained)),
+		**explained,
 	}
 
 	# Managers as well as the cashier: a supervisor should not learn about a failed sale from
@@ -1393,7 +1439,7 @@ def _notify_queue_failure(invoice_doc, requested_by, error_message):
 	body = (
 		f"Invoice <b>{invoice_doc.name}</b> failed in the background queue."
 		f"<br><br><b>Customer:</b> {invoice_doc.customer_name or invoice_doc.customer}"
-		f"<br><b>Error:</b> {_truncate_queue_error(error_message)}"
+		f"<br><b>Error:</b> {_truncate_queue_error(as_text(explained))}"
 	)
 
 	try:
@@ -2099,6 +2145,11 @@ def get_invoice_details(invoice_id):
 		) or invoice_data.get("owner")
 		invoice_data["cashier_name"] = cashier_name
 
+		if str(invoice_data.get("queue_status") or "").lower() == QUEUE_STATUSES["failed"].lower():
+			explained = explain(invoice_data.get("queue_error"), invoice)
+			invoice_data["queue_why"] = explained["why"]
+			invoice_data["queue_action"] = explained["action"]
+
 		# Ceiling for a cash refund on this invoice. 0 for a credit sale, so the return dialog can
 		# show a credit note instead of offering money back. Derived here so the UI never has to
 		# re-implement the rule.
@@ -2462,6 +2513,58 @@ def queue_sales_invoice(data):
 	return _retry_lock_race(_queue_sales_invoice, data)
 
 
+def _refuse_missing_valuation(doc, retry=False):
+	"""ERPNext refuses a stock sale with no cost price on submit - in the worker, after the
+	invoice has its number. Look the rate up here, while the checkout still rolls back, and
+	say what to do. get_valuation_rate(raise_error_if_no_rate=False) returns None for the
+	cases ERPNext would refuse. retry: the sale is an existing failed invoice, not a cart."""
+	if doc.get("is_return") or not doc.get("update_stock") or not erpnext.is_perpetual_inventory_enabled(doc.company):
+		return
+	currency = frappe.get_cached_value("Company", doc.company, "default_currency")
+	missing = []
+	items, warehouses = [], []
+	for row in doc.items:
+		if not flt(row.get("qty")):
+			continue  # a lost-sale line (qty 0) moves no stock, so ERPNext needs no rate for it
+		if row.get("allow_zero_valuation_rate") or not frappe.get_cached_value("Item", row.item_code, "is_stock_item"):
+			continue
+		warehouse = row.get("warehouse") or doc.get("set_warehouse")
+		rate = get_valuation_rate(
+			row.item_code,
+			warehouse,
+			"Sales Invoice",
+			doc.name,
+			currency=currency,
+			company=doc.company,
+			raise_error_if_no_rate=False,
+		)
+		if rate is None:
+			items.append(row.get("item_name") or row.item_code)
+			warehouses.append(warehouse)
+			missing.append(
+				_("{0} has no cost price at {1}.").format(row.get("item_name") or row.item_code, warehouse)
+			)
+	if missing:
+		if retry:
+			action = _(
+				"A manager receives or transfers {0} into {1}, or sets the Valuation Rate on the item. Then Retry."
+			).format(", ".join(dict.fromkeys(items)), ", ".join(dict.fromkeys(warehouses)))
+		else:
+			action = _(
+				"Remove the item, or Hold the sale. A manager then transfers stock in or sets the item's Valuation Rate, and the held sale can be checked out."
+			)
+		frappe.throw(
+			as_text(
+				{
+					"why": " ".join(missing)
+					+ " "
+					+ _("No stock of it has been received here, so the sale can't be recorded."),
+					"action": action,
+				}
+			)
+		)
+
+
 def _refuse_crossing_credit_limit(doc):
 	"""ERPNext checks the credit limit on submit. A queued sale is saved - its number taken -
 	before the worker submits it, so check here, while the checkout still rolls back
@@ -2615,6 +2718,10 @@ def _queue_sales_invoice(data, source_order=None):
 			attach_mpesa_receipts(doc, receipts)
 
 		_reserve_checkout_credit(doc, credit_rows)
+
+		# Both branches: a direct submit would otherwise be refused by ERPNext in words meant
+		# for a stored failure ("Then Retry"), not for a cart.
+		_refuse_missing_valuation(doc)
 
 		if enable_background_submission:
 			_refuse_crossing_credit_limit(doc)
@@ -2970,6 +3077,7 @@ def get_unresolved_queue_failures():
 		# it has twenty is the same silent truncation this banner exists to prevent.
 		total = frappe.db.count("Sales Invoice", filters)
 
+		explained = {row.name: explain(row.queue_error, row.name) for row in invoices}
 		return {
 			"success": True,
 			"count": total,
@@ -2982,7 +3090,9 @@ def get_unresolved_queue_failures():
 					"currency": row.currency,
 					# Stripped on read as well as on write: errors stored before the write-side
 					# strip landed still carry markup, and this text is rendered as text.
-					"error": _truncate_queue_error(row.queue_error),
+					"error": _truncate_queue_error(as_text(explained[row.name])),
+					"why": explained[row.name]["why"],
+					"action": explained[row.name]["action"],
 					"attempts": int(row.queue_attempts or 0),
 					"failed_at": str(row.modified) if row.modified else None,
 				}
@@ -3001,16 +3111,32 @@ def retry_failed_sales_invoice(invoice_name):
 	try:
 		doc = frappe.get_doc("Sales Invoice", invoice_name)
 		if doc.docstatus != 0:
-			frappe.throw("Only draft invoices can be retried from the queue.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This sale is no longer waiting as a draft, so it cannot be retried."),
+						"action": _("Refresh the list; if it is still stuck, ask a manager."),
+					}
+				)
+			)
 
 		if (getattr(doc, "queue_status", "") or "").lower() not in ("failed", "processing", "queued"):
-			frappe.throw("This invoice is not in a retryable queue state.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This sale is not in a state that can be retried."),
+						"action": _("Refresh the list to see where the sale stands."),
+					}
+				)
+			)
 
 		if _needs_shift_check(doc):
 			# A retry is a new attempt to sell, and a sale can only go through on a till
 			# with a shift open today. Run this before anything below reserves stock or
 			# marks the invoice Queued again, so a refusal leaves it exactly as it was.
 			doc.validate_pos_opening_entry()
+
+		_refuse_missing_valuation(doc, retry=True)
 
 		# Queued first: the Stock Reservation Entry override lets only a Queued or
 		# Processing klik draft reserve (klik_pos.overrides.stock_reservation_entry).
@@ -3025,7 +3151,7 @@ def retry_failed_sales_invoice(invoice_name):
 			# Back to Failed with the reason, not Queued with no job behind it.
 			_update_queue_fields(doc, QUEUE_STATUSES["failed"], error_message=str(reserve_error))
 			doc.save(ignore_permissions=True)
-			return {"success": False, "message": str(reserve_error)}
+			return {"success": False, "message": error_reason(reserve_error, doc)}
 
 		frappe.enqueue(
 			"klik_pos.api.sales_invoice.process_queued_sales_invoice",
@@ -3038,7 +3164,7 @@ def retry_failed_sales_invoice(invoice_name):
 		return {"success": True, "queue_status": doc.queue_status}
 
 	except Exception as e:
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 @frappe.whitelist()
@@ -5128,7 +5254,14 @@ def return_sales_invoice(invoice_name):
 		_ensure_may_return(original_invoice)
 
 		if original_invoice.docstatus != 1:
-			frappe.throw("Only submitted invoices can be returned.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Only completed sales can be returned, and this one is not completed."),
+						"action": _("Complete the sale first, or return a different one."),
+					}
+				)
+			)
 
 		if original_invoice.is_return:
 			frappe.throw("This invoice is already a return.")
@@ -5207,7 +5340,7 @@ def return_sales_invoice(invoice_name):
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Return Invoice Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def _needs_shift_check(doc):
@@ -5495,7 +5628,15 @@ def create_payment_entry(sales_invoice, mode_of_payment, amount_paid):
 			frappe.get_traceback(),
 			f"Error creating payment entry for invoice {sales_invoice.name}",
 		)
-		frappe.throw(f"Failed to create payment entry: {e!s}")
+		explained = explain(e)
+		frappe.throw(
+			as_text(
+				{
+					"why": _("The payment could not be recorded: {0}").format(explained["why"]),
+					"action": explained["action"] or _("Try again, or ask a manager if it keeps happening."),
+				}
+			)
+		)
 
 
 def get_customer_receivable_account(customer, company):
@@ -5820,7 +5961,14 @@ def create_partial_return(
 		_ensure_may_return(original_invoice)
 
 		if original_invoice.docstatus != 1:
-			frappe.throw("Only submitted invoices can be returned.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Only completed sales can be returned, and this one is not completed."),
+						"action": _("Complete the sale first, or return a different one."),
+					}
+				)
+			)
 
 		if original_invoice.is_return:
 			frappe.throw("This invoice is already a return.")
@@ -6003,7 +6151,7 @@ def create_partial_return(
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Partial Return Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def _voucher_of(return_doc, precision):
@@ -6068,7 +6216,7 @@ def create_multi_invoice_return(return_data):
 
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Multi Invoice Return Error")
-		return {"success": False, "message": str(e)}
+		return {"success": False, "message": error_reason(e)}
 
 
 def delete_draft_invoices_for_opening_entry(opening_entry_name):
@@ -6439,6 +6587,9 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 
 		validate_required_salesperson(invoice_doc)
 
+		# Both branches, before anything is queued or submitted (see _queue_sales_invoice).
+		_refuse_missing_valuation(invoice_doc)
+
 		if enable_background_submission:
 			if _needs_shift_check(invoice_doc):
 				# A klik POS sale still needs exactly one Open shift on its till, opened
@@ -6545,4 +6696,4 @@ def _submit_draft_invoice(invoice_id, data=None, held_order_id=None, remarks=Non
 		if draft_touched:
 			_rollback_to_savepoint("klik_submit_draft_invoice")
 		frappe.log_error(frappe.get_traceback(), f"Error submitting draft invoice {invoice_id}")
-		return {"success": False, "error": str(e)}
+		return {"success": False, "error": as_text(_explain_for_till(e, invoice_id))}

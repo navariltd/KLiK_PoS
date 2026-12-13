@@ -454,7 +454,7 @@ class TestHeldOrderPriceApproval(SettingsSnapshot, FrappeTestCase):
 		result = checkout_held_order(order_id, self._checkout_payload(rate=90))
 
 		self.assertFalse(result["success"])
-		self.assertIn("need approval", result["message"])
+		self.assertIn("below the minimum selling price", result["message"])
 		self.assertEqual(frappe.db.count("Sales Invoice"), before)
 		# The still-pending order was never touched by the failed checkout.
 		self.assertTrue(frappe.db.exists("Sales Order", order_id))
@@ -477,7 +477,7 @@ class TestHeldOrderPriceApproval(SettingsSnapshot, FrappeTestCase):
 		result = queue_sales_invoice(payload)
 
 		self.assertFalse(result["success"])
-		self.assertIn("need approval", result["message"])
+		self.assertIn("below the minimum selling price", result["message"])
 		self.assertEqual(frappe.db.count("Sales Invoice"), before)
 
 	# ---- 10: with the Sales Order switch off, the floor still hard-blocks ---------------
@@ -553,7 +553,7 @@ class TestHeldOrderPriceApproval(SettingsSnapshot, FrappeTestCase):
 
 			self.assertFalse(result["success"])
 			self.assertTrue(
-				"at least" in result["message"] or "need approval" in result["message"],
+				"at least" in result["message"] or "below the minimum selling price" in result["message"],
 				result["message"],
 			)
 			self.assertEqual(frappe.db.count("Sales Invoice"), before)

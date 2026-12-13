@@ -78,6 +78,6 @@ class TestMaskedFailureLogging(IntegrationTestCase):
 		self.assertEqual(_logs(OPENING), before)
 
 	def test_a_permission_error_names_itself_to_the_cashier(self):
-		# str(PermissionError()) is "", so the till read "Failed to create POS Opening Entry: ".
-		with self.assertRaisesRegex(frappe.ValidationError, "Failed to create POS Opening Entry: .+"):
+		# str(PermissionError()) is "", so the till read "The shift could not be opened: ".
+		with self.assertRaisesRegex(frappe.ValidationError, "The shift could not be opened: .+"):
 			self._open(frappe.PermissionError)
