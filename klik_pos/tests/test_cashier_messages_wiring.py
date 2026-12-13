@@ -57,6 +57,23 @@ class TestCashierMessagesWiring(FrappeTestCase):
 		self.assertIn("To fix:", messages[1])
 		self.assertEqual(messages[2], "Later note")
 
+	def test_powerpacks_earlier_desk_notice_is_reworded_too(self):
+		# PowerPack msgprints its desk wording while the breaching sale is saved, before klik
+		# refuses it. The till shows the first message, so that notice must not keep pointing
+		# at a Request Price Approval button the till does not have (demo walkthrough, step 3).
+		frappe.clear_messages()
+		frappe.msgprint(
+			"Row(s) 1 are below the minimum selling price. Use <b>Request Price Approval</b> before submitting."
+		)
+		try:
+			frappe.throw("Some prices are below the minimum selling price.\n\nTo fix: Hold for approval, so a manager can approve the prices.")
+		except frappe.ValidationError as e:
+			_abort_checkout(_CheckoutState(), e)
+		first = frappe.local.message_log[0]["message"]
+		self.assertNotIn("Request Price Approval", first)
+		self.assertIn("below the minimum selling price", first)
+		self.assertIn("To fix:", first)
+
 	def test_draft_submit_refusal_is_explained(self):
 		calls, real_get_doc = [], frappe.get_doc
 

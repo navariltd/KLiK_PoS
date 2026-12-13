@@ -16,7 +16,7 @@ from frappe.utils import cint, flt, fmt_money, getdate, nowdate, strip_html_tags
 
 from klik_pos.api.customer_credit import apply_customer_credit, validate_allocations
 from klik_pos.api.payment_rows import mode_label
-from klik_pos.cashier_messages import as_text, explain
+from klik_pos.cashier_messages import SEPARATOR, as_text, explain
 from klik_pos.klik_pos.utils import error_reason, get_current_pos_profile, requested_warehouse
 from klik_pos.overrides.loss_of_sale import PROFILE_FLAG as LOS_PROFILE_FLAG, split_cart_items
 
@@ -380,6 +380,14 @@ def _explain_for_till(error, doc=None):
 		)
 		if entry is not None:
 			entry["message"] = as_text(explained)
+	# The till shows the first message, which can be a notice logged before the error -
+	# PowerPack's desk "Use Request Price Approval" on a breaching save. Reword every
+	# entry the translator knows; unknown ones (an HTML list, a plain note) stay as they are.
+	for other in log or []:
+		if isinstance(other, dict) and isinstance(other.get("message"), str) and SEPARATOR not in other["message"]:
+			reworded = explain(other["message"], doc)
+			if reworded["action"]:
+				other["message"] = as_text(reworded)
 	return explained
 
 
