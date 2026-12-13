@@ -8,6 +8,7 @@ from klik_pos.api.cashier_scope import assert_may_collect, restricted_to_own
 from klik_pos.api.sales_invoice import get_current_pos_opening_entry
 from klik_pos.klik_pos.utils import error_reason, get_current_pos_profile
 from klik_pos.api.sql_builder import apply_sql_permissions
+from klik_pos.cashier_messages import as_text
 
 
 def _doctype_has_field(doctype, fieldname):
@@ -85,7 +86,14 @@ def _build_allocation_rows(allocations, customer, amount, invoices):
 		if not invoice:
 			frappe.throw(_("Sales Invoice {0} was not found.").format(frappe.bold(invoice_name)))
 		if invoice.docstatus != 1:
-			frappe.throw(_("Only submitted Sales Invoices can receive payments."))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This sale has not been completed, so it cannot receive a payment."),
+						"action": _("Complete the sale, then take the payment."),
+					}
+				)
+			)
 		if invoice.customer != customer:
 			frappe.throw(
 				_("Sales Invoice {0} does not belong to customer {1}.").format(invoice_name, customer)
@@ -153,7 +161,14 @@ def create_customer_payment_entry(
 		if sales_invoice:
 			invoice_doc = frappe.get_doc("Sales Invoice", sales_invoice)
 			if invoice_doc.docstatus != 1:
-				frappe.throw(_("Only submitted Sales Invoices can receive payments."))
+				frappe.throw(
+					as_text(
+						{
+							"why": _("This sale has not been completed, so it cannot receive a payment."),
+							"action": _("Complete the sale, then take the payment."),
+						}
+					)
+				)
 			if invoice_doc.customer != customer:
 				frappe.throw(_("Sales Invoice {0} does not belong to customer {1}.").format(sales_invoice, customer))
 			if flt(invoice_doc.outstanding_amount) <= 0:
@@ -193,7 +208,14 @@ def create_customer_payment_entry(
 
 		opening_entry = get_current_pos_opening_entry()
 		if not opening_entry:
-			frappe.throw(_("Open a POS Opening Entry before receiving customer payments."))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("No shift is open on this till, so customer payments cannot be received."),
+						"action": _("Open a shift, then take the payment."),
+					}
+				)
+			)
 
 		opening_doc = frappe.get_doc("POS Opening Entry", opening_entry)
 		pos_profile = frappe.get_doc("POS Profile", opening_doc.pos_profile)
@@ -205,9 +227,23 @@ def create_customer_payment_entry(
 		paid_to = _get_mode_of_payment_account(mode_of_payment, company)
 
 		if not party_account:
-			frappe.throw(_("Default receivable account is not configured for company {0}.").format(company))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("The company {0} has no receivable account set, so the payment cannot be recorded.").format(company),
+						"action": _("A manager sets the default receivable account on the company {0}.").format(company),
+					}
+				)
+			)
 		if not paid_to:
-			frappe.throw(_("Default account is not configured for Mode of Payment {0}.").format(mode_of_payment))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("{0} is not linked to an account.").format(mode_of_payment),
+						"action": _("A manager sets the account on the payment method {0}.").format(mode_of_payment),
+					}
+				)
+			)
 
 		party_account_currency = _get_account_currency(party_account, company_currency)
 		paid_to_account_currency = _get_account_currency(paid_to, company_currency)
@@ -497,22 +533,64 @@ def reconcile_payment_entry_with_invoice(payment_entry, sales_invoice, allocated
 			)
 
 		if pe.docstatus != 1:
-			frappe.throw(_("Payment Entry {0} must be submitted.").format(payment_entry))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Payment {0} is not finalised, so it cannot be applied to a sale.").format(payment_entry),
+						"action": _("Finalise the payment first, then apply it."),
+					}
+				)
+			)
 		if si.docstatus != 1:
-			frappe.throw(_("Sales Invoice {0} must be submitted.").format(sales_invoice))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Sale {0} has not been completed, so a payment cannot be applied to it.").format(sales_invoice),
+						"action": _("Complete the sale first, then apply the payment."),
+					}
+				)
+			)
 		if pe.payment_type != "Receive" or pe.party_type != "Customer":
-			frappe.throw(_("Only customer receive Payment Entries can be reconciled from POS."))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This payment is not money received from a customer, so it cannot be applied to a sale here."),
+						"action": _("Choose a payment that was received from a customer."),
+					}
+				)
+			)
 		if pe.party != si.customer:
-			frappe.throw(_("Payment Entry and Sales Invoice must belong to the same customer."))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This payment and this sale belong to different customers."),
+						"action": _("Choose a payment from the same customer as the sale."),
+					}
+				)
+			)
 		if pe.company != si.company:
-			frappe.throw(_("Payment Entry and Sales Invoice must belong to the same company."))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This payment and this sale belong to different companies."),
+						"action": _("Choose a payment from the same company as the sale."),
+					}
+				)
+			)
 
 		unallocated_amount = flt(pe.unallocated_amount)
 		outstanding_amount = flt(si.outstanding_amount)
 		allocated_amount = flt(allocated_amount or min(unallocated_amount, outstanding_amount))
 
 		if unallocated_amount <= 0:
-			frappe.throw(_("Payment Entry {0} has no unallocated amount.").format(payment_entry))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Payment {0} has no money left to apply.").format(payment_entry),
+						"action": _("Choose a payment that still has an unallocated amount."),
+					}
+				)
+			)
 		if outstanding_amount <= 0:
 			frappe.throw(_("Sales Invoice {0} has no outstanding amount.").format(sales_invoice))
 		if allocated_amount <= 0:

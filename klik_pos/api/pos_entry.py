@@ -12,9 +12,9 @@ from klik_pos.api.cache import clear_backend_cache
 from klik_pos.api.sales_invoice import delete_draft_invoices_for_opening_entry
 from klik_pos.api.sales_order import delete_held_orders_for_opening_entry
 from klik_pos.api.shift import ensure_may_close_on_till
+from klik_pos.cashier_messages import as_text, explain
 from klik_pos.klik_pos.utils import (
 	clear_pos_profile_cache,
-	error_reason,
 	get_current_pos_profile,
 	get_user_default_company,
 )
@@ -94,11 +94,25 @@ def create_opening_entry():
 		if not company:
 			frappe.throw(_("No default company found for user {0}").format(user))
 		if not pos_profile:
-			frappe.throw(_("POS Profile could not be determined"))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("No POS Profile could be found for this till."),
+						"action": _("Ask a manager to link a POS Profile to your user."),
+					}
+				)
+			)
 
 		balance_details = data.get("balance_details") or data.get("opening_balance", [])
 		if not balance_details:
-			frappe.throw(_("At least one balance detail (mode of payment) is required"))
+			frappe.throw(
+				as_text(
+					{
+						"why": _("A shift cannot be opened without an opening balance for at least one payment method."),
+						"action": _("Enter the opening cash for a payment method, then open the shift."),
+					}
+				)
+			)
 
 		conflict = opening_conflict(pos_profile)
 		if conflict:
@@ -153,7 +167,15 @@ def create_opening_entry():
 		# Log error with full traceback in Error Log
 		frappe.log_error(message=traceback.format_exc(), title="POS Opening Entry Creation Failed")
 		# Throw user-friendly message
-		frappe.throw(_("Failed to create POS Opening Entry: {0}").format(error_reason(e)))
+		explained = explain(e)
+		frappe.throw(
+			as_text(
+				{
+					"why": _("The shift could not be opened: {0}").format(explained["why"]),
+					"action": explained["action"] or _("Try again, or ask a manager if it keeps happening."),
+				}
+			)
+		)
 
 
 @frappe.whitelist()
@@ -369,7 +391,15 @@ def create_closing_entry():
 		raise
 	except Exception as e:
 		frappe.log_error(message=traceback.format_exc(), title="POS Closing Entry Creation Failed")
-		frappe.throw(_("Failed to create POS Closing Entry: {0}").format(error_reason(e)))
+		explained = explain(e)
+		frappe.throw(
+			as_text(
+				{
+					"why": _("The shift could not be closed: {0}").format(explained["why"]),
+					"action": explained["action"] or _("Try again, or ask a manager if it keeps happening."),
+				}
+			)
+		)
 
 
 def can_print_z_report(closing_name):
@@ -423,7 +453,14 @@ def _get_open_pos_entry(user):
 
 	entry = get_current_pos_opening_entry()
 	if not entry:
-		frappe.throw(_("No open POS Opening Entry found for user."))
+		frappe.throw(
+			as_text(
+				{
+					"why": _("No shift is open on this till for you."),
+					"action": _("Open a shift first, or ask a manager."),
+				}
+			)
+		)
 	return frappe.db.get_value(
 		"POS Opening Entry",
 		entry,

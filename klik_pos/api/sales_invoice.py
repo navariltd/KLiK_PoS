@@ -520,7 +520,14 @@ def _refuse_unapproved_price_breach(doc):
 	if not doc.meta.has_field("powerpack_price_breach"):
 		return
 	if cint(doc.get("powerpack_price_breach")) and not doc.get("powerpack_price_approved_rows"):
-		frappe.throw(_("Prices below the minimum need approval. Hold the order to request it."))
+		frappe.throw(
+			as_text(
+				{
+					"why": _("Some prices are below the minimum selling price."),
+					"action": _("Hold for approval, so a manager can approve the prices."),
+				}
+			)
+		)
 
 
 @contextmanager
@@ -1301,14 +1308,19 @@ def _validate_reserved_stock_for_items(doc, exclude_invoice=None):
 	if insufficient:
 		first = insufficient[0]
 		frappe.throw(
-			_(
-				"Insufficient stock for item {0} in warehouse {1}. Required: {2}, Available (after stock reservations): {3}, Reserved: {4}."
-			).format(
-				frappe.bold(first["item_code"]),
-				frappe.bold(first["warehouse"]),
-				flt(first["required_qty"]),
-				flt(first["available_qty"]),
-				flt(first["reserved_qty"]),
+			as_text(
+				{
+					"why": _(
+						"Only {0} of {1} in {2} is free to sell ({3} is held for other orders); this sale needs {4}."
+					).format(
+						flt(first["available_qty"]),
+						frappe.bold(first["item_code"]),
+						frappe.bold(first["warehouse"]),
+						flt(first["reserved_qty"]),
+						flt(first["required_qty"]),
+					),
+					"action": _("Sell fewer, or ask a manager to receive or transfer stock."),
+				}
 			)
 		)
 
@@ -3071,10 +3083,24 @@ def retry_failed_sales_invoice(invoice_name):
 	try:
 		doc = frappe.get_doc("Sales Invoice", invoice_name)
 		if doc.docstatus != 0:
-			frappe.throw("Only draft invoices can be retried from the queue.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This sale is no longer waiting as a draft, so it cannot be retried."),
+						"action": _("Refresh the list; if it is still stuck, ask a manager."),
+					}
+				)
+			)
 
 		if (getattr(doc, "queue_status", "") or "").lower() not in ("failed", "processing", "queued"):
-			frappe.throw("This invoice is not in a retryable queue state.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("This sale is not in a state that can be retried."),
+						"action": _("Refresh the list to see where the sale stands."),
+					}
+				)
+			)
 
 		if _needs_shift_check(doc):
 			# A retry is a new attempt to sell, and a sale can only go through on a till
@@ -5200,7 +5226,14 @@ def return_sales_invoice(invoice_name):
 		_ensure_may_return(original_invoice)
 
 		if original_invoice.docstatus != 1:
-			frappe.throw("Only submitted invoices can be returned.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Only completed sales can be returned, and this one is not completed."),
+						"action": _("Complete the sale first, or return a different one."),
+					}
+				)
+			)
 
 		if original_invoice.is_return:
 			frappe.throw("This invoice is already a return.")
@@ -5567,7 +5600,15 @@ def create_payment_entry(sales_invoice, mode_of_payment, amount_paid):
 			frappe.get_traceback(),
 			f"Error creating payment entry for invoice {sales_invoice.name}",
 		)
-		frappe.throw(f"Failed to create payment entry: {e!s}")
+		explained = explain(e)
+		frappe.throw(
+			as_text(
+				{
+					"why": _("The payment could not be recorded: {0}").format(explained["why"]),
+					"action": explained["action"] or _("Try again, or ask a manager if it keeps happening."),
+				}
+			)
+		)
 
 
 def get_customer_receivable_account(customer, company):
@@ -5892,7 +5933,14 @@ def create_partial_return(
 		_ensure_may_return(original_invoice)
 
 		if original_invoice.docstatus != 1:
-			frappe.throw("Only submitted invoices can be returned.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("Only completed sales can be returned, and this one is not completed."),
+						"action": _("Complete the sale first, or return a different one."),
+					}
+				)
+			)
 
 		if original_invoice.is_return:
 			frappe.throw("This invoice is already a return.")

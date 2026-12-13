@@ -6,8 +6,11 @@ Payment Reconciliation books - ERPNext's own mechanism, nothing parallel to main
 """
 
 import frappe
+from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import flt
+
+from klik_pos.cashier_messages import as_text
 
 
 def _is_walkin_customer(customer):
@@ -164,14 +167,28 @@ def validate_allocations(invoice_doc, allocations):
 			as_dict=True,
 		)
 		if not note or note.docstatus != 1 or not note.is_return:
-			frappe.throw(f"{name} is not a submitted credit note.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("{0} is not a completed credit note, so it cannot be spent.").format(name),
+						"action": _("Choose a credit note that has been completed."),
+					}
+				)
+			)
 		if note.name in seen:
 			frappe.throw(f"{note.name} is listed twice - apply each voucher once.")
 		seen.add(note.name)
 		if note.customer != invoice_doc.customer:
 			frappe.throw(f"{name} belongs to another customer.")
 		if note.company != invoice_doc.company or note.currency != invoice_doc.currency:
-			frappe.throw(f"{name} is from another company or currency.")
+			frappe.throw(
+				as_text(
+					{
+						"why": _("{0} is in another company or currency, so it cannot pay this sale.").format(name),
+						"action": _("Choose a credit note in the same company and currency as the sale."),
+					}
+				)
+			)
 		# Walk In credit belongs to whoever holds the receipt, so both of its numbers are
 		# checked again here: a payload can never spend a Walk In note by its number alone.
 		if _is_walkin_customer(note.customer) and not _same_number(row.get("original"), note.return_against):

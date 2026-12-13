@@ -218,3 +218,43 @@ class TestCashierMessages(IntegrationTestCase):
 
 	def test_as_text_without_action_is_just_why(self):
 		self.assertEqual(as_text({"why": "A.", "action": None}), "A.")
+
+	def test_klik_messages_use_the_separator(self):
+		"""Every refusal klik words itself goes through as_text: why, then "To fix:"."""
+		import ast
+		from pathlib import Path
+
+		api = Path(__file__).parent.parent / "api"
+		# (file, a phrase from the why) - each must sit inside a frappe.throw(as_text(...))
+		sites = {
+			"pos_entry.py": ["No POS Profile could be found", "opening balance for at least one", "could not be opened:", "could not be closed:", "No shift is open on this till for you"],
+			"payment.py": ["has not been completed, so it cannot receive", "customer payments cannot be received", "has no receivable account", "is not linked to an account", "is not finalised", "cannot be applied to it", "not money received from a customer", "different customers", "different companies", "has no money left"],
+			"sales_invoice.py": ["no longer waiting as a draft", "not in a state that can be retried", "Only completed sales can be returned", "below the minimum selling price", "The payment could not be recorded:", "is free to sell"],
+			"customer_credit.py": ["is not a completed credit note", "in another company or currency"],
+			"sales_order.py": ["is no longer on hold."],
+		}
+		for filename, phrases in sites.items():
+			tree = ast.parse((api / filename).read_text())
+			throws = [
+				ast.unparse(node)
+				for node in ast.walk(tree)
+				if isinstance(node, ast.Call) and ast.unparse(node.func) == "frappe.throw"
+			]
+			for phrase in phrases:
+				hits = [t for t in throws if phrase in t]
+				self.assertTrue(hits, f"{filename}: no frappe.throw says {phrase!r}")
+				for hit in hits:
+					self.assertIn("as_text(", hit, f"{filename}: {phrase!r} is not worded as why + action")
+					self.assertIn("'action'", hit)
+
+	def test_price_breach_refusal_keeps_the_phrase_the_till_matches(self):
+		from klik_pos.api.sales_invoice import _refuse_unapproved_price_breach
+
+		doc = frappe._dict(powerpack_price_breach=1, powerpack_price_approved_rows=None)
+		doc.meta = frappe._dict(has_field=lambda f: True)
+		doc.get = lambda key, default=None: doc[key] if key in doc else default
+		with self.assertRaises(frappe.ValidationError):
+			_refuse_unapproved_price_breach(doc)
+		message = frappe.message_log[-1]["message"] if frappe.message_log else ""
+		self.assertRegex(message, r"(?i)below the minimum selling price")
+		self.assertIn("\n\nTo fix: ", message)

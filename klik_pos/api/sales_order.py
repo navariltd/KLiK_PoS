@@ -22,6 +22,7 @@ from klik_pos.api.sales_invoice import (
     resolve_selling_price_list,
     set_line_price_list,
 )
+from klik_pos.cashier_messages import as_text
 from klik_pos.klik_pos.utils import error_reason
 from klik_pos.overrides.loss_of_sale import LOS_FIELD, PROFILE_FLAG as LOS_PROFILE_FLAG, split_held_items
 
@@ -115,7 +116,14 @@ def _claim_held_order(order_id):
     so = frappe.get_doc("Sales Order", order_id)
     _assert_held_order_access(so)
     if so.docstatus != 0:
-        frappe.throw(_("Sales Order {0} is not a draft.").format(order_id))
+        frappe.throw(
+            as_text(
+                {
+                    "why": _("Held order {0} is no longer on hold.").format(order_id),
+                    "action": _("Reload the held orders and pick another."),
+                }
+            )
+        )
     if so.get("custom_klik_mpesa_order"):
         from klik_pos.api.mpesa_order import live_push
 
@@ -612,7 +620,14 @@ def create_held_order(data):
             # this any Sales Order - held or not, any till - could be rewritten by id.
             _assert_held_order_access(so)
             if so.docstatus != 0:
-                frappe.throw(_("Cannot update held order {0}: it is no longer a draft.").format(target_order_id))
+                frappe.throw(
+                    as_text(
+                        {
+                            "why": _("Held order {0} is no longer on hold, so it cannot be updated.").format(target_order_id),
+                            "action": _("Reload the held orders, or start a new sale."),
+                        }
+                    )
+                )
             merged = _claim_merged_orders(data, target_order_id)
             _rebuild_sales_order(so, customer, items, sales_and_tax_charges, cart_meta, order_discount_amount)
             so.custom_klik_cart_meta = json.dumps(cart_meta)
