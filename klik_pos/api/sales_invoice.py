@@ -4,8 +4,8 @@ import erpnext
 import frappe
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
-from erpnext.stock.get_item_details import get_item_details
 from erpnext.stock.doctype.item.item import get_item_defaults
+from erpnext.stock.get_item_details import get_item_details
 from frappe import _
 from frappe.exceptions import ValidationError
 from frappe.utils import cint, flt, nowdate
@@ -99,7 +99,7 @@ def _update_checkout_request(checkout_request_id, *, status, invoice_name=None, 
 		return
 	values = {
 		"status": status,
-		"error_message": _truncate_queue_error(error_message) if error_message else None,
+		"error_message": (_truncate_queue_error(error_message) if error_message else None),
 	}
 	if invoice_name:
 		values["sales_invoice"] = invoice_name
@@ -112,7 +112,10 @@ def _checkout_invoice_state(doc):
 		return "failed"
 	if doc.docstatus == 1 or queue_status == QUEUE_STATUSES["submitted"].lower():
 		return "submitted"
-	if queue_status in (QUEUE_STATUSES["queued"].lower(), QUEUE_STATUSES["processing"].lower()):
+	if queue_status in (
+		QUEUE_STATUSES["queued"].lower(),
+		QUEUE_STATUSES["processing"].lower(),
+	):
 		return queue_status
 	return "accepted"
 
@@ -214,8 +217,11 @@ def validate_required_salesperson(doc):
 		return
 
 	frappe.throw(
-		_("Sales person is mandatory to complete this sale. Please enter a valid salesperson PIN before continuing.")
+		_(
+			"Sales person is mandatory to complete this sale. Please enter a valid salesperson PIN before continuing."
+		)
 	)
+
 
 def _is_return_allowed_for_current_profile():
 	"""Return True unless POS Profile explicitly disables returns."""
@@ -233,6 +239,7 @@ def _is_return_allowed_for_current_profile():
 def _ensure_return_allowed():
 	if not _is_return_allowed_for_current_profile():
 		frappe.throw(_("Returns are disabled for the current POS Profile."))
+
 
 def _coerce_queue_status(status):
 	if not status:
@@ -356,14 +363,24 @@ def _reserve_stock_for_queued_invoice(doc):
 
 	_cancel_sales_invoice_reservations(doc.name)
 	item_codes = list({row.item_code for row in doc.items if row.item_code})
-	item_meta_map = {
-		row.name: row
-		for row in frappe.get_all(
-			"Item",
-			filters={"name": ["in", item_codes]},
-			fields=["name", "is_stock_item", "has_serial_no", "has_batch_no", "stock_uom"],
-		)
-	} if item_codes else {}
+	item_meta_map = (
+		{
+			row.name: row
+			for row in frappe.get_all(
+				"Item",
+				filters={"name": ["in", item_codes]},
+				fields=[
+					"name",
+					"is_stock_item",
+					"has_serial_no",
+					"has_batch_no",
+					"stock_uom",
+				],
+			)
+		}
+		if item_codes
+		else {}
+	)
 
 	for row in doc.items:
 		if not row.item_code or not row.warehouse:
@@ -377,17 +394,29 @@ def _reserve_stock_for_queued_invoice(doc):
 			continue
 
 		actual_qty = flt(
-			frappe.db.get_value("Bin", {"item_code": row.item_code, "warehouse": row.warehouse}, "actual_qty") or 0
+			frappe.db.get_value(
+				"Bin",
+				{"item_code": row.item_code, "warehouse": row.warehouse},
+				"actual_qty",
+			)
+			or 0
 		)
 		reserved_map = get_reserved_stock_map(
-			item_codes=[row.item_code], warehouse=row.warehouse, exclude_invoice=doc.name
+			item_codes=[row.item_code],
+			warehouse=row.warehouse,
+			exclude_invoice=doc.name,
 		)
 		available_to_reserve = flt(actual_qty - reserved_map.get((row.item_code, row.warehouse), 0))
 		if required_qty > available_to_reserve + 1e-9:
 			frappe.throw(
 				_(
 					"Insufficient stock to reserve for item {0} in warehouse {1}. Required: {2}, Available to reserve: {3}."
-				).format(frappe.bold(row.item_code), frappe.bold(row.warehouse), flt(required_qty), flt(available_to_reserve))
+				).format(
+					frappe.bold(row.item_code),
+					frappe.bold(row.warehouse),
+					flt(required_qty),
+					flt(available_to_reserve),
+				)
 			)
 
 		sre = frappe.new_doc("Stock Reservation Entry")
@@ -466,7 +495,10 @@ def _validate_reserved_stock_for_items(doc, exclude_invoice=None):
 
 	bins = frappe.get_all(
 		"Bin",
-		filters={"item_code": ["in", list(item_codes)], "warehouse": ["in", list(warehouses)]},
+		filters={
+			"item_code": ["in", list(item_codes)],
+			"warehouse": ["in", list(warehouses)],
+		},
 		fields=["item_code", "warehouse", "actual_qty"],
 	)
 	actual_qty_map = {(row.item_code, row.warehouse): flt(row.actual_qty or 0) for row in bins}
@@ -573,7 +605,10 @@ def _notify_queue_failure(invoice_doc, requested_by, error_message):
 		try:
 			frappe.sendmail(recipients=recipients, subject=subject, message=body)
 		except Exception:
-			frappe.log_error(frappe.get_traceback(), f"Failed to send queue failure alert for {invoice_doc.name}")
+			frappe.log_error(
+				frappe.get_traceback(),
+				f"Failed to send queue failure alert for {invoice_doc.name}",
+			)
 
 
 def _mark_invoice_queued(doc, requested_by=None):
@@ -674,18 +709,29 @@ def get_current_pos_opening_entry():
 
 
 @frappe.whitelist(allow_guest=True)
-def get_sales_invoices(limit=100, start=0, search="", skip_opening_entry_filter=False, cashier_name=None, submitted_only=False):
+def get_sales_invoices(
+	limit=100,
+	start=0,
+	search="",
+	skip_opening_entry_filter=False,
+	cashier_name=None,
+	submitted_only=False,
+):
 	"""
 	Get sales invoices with proper filtering based on user role and POS opening entry.
 
 	Args:
-		skip_opening_entry_filter: If True, skip filtering by opening entry (for Invoice History page)
-		cashier_name: Filter by cashier name (full name). If provided, only returns invoices for that cashier.
-		submitted_only: If True, only return submitted invoices (docstatus=1). Use for Sales Dashboard; excludes Draft and Cancelled.
+	        skip_opening_entry_filter: If True, skip filtering by opening entry (for Invoice History page)
+	        cashier_name: Filter by cashier name (full name). If provided, only returns invoices for that cashier.
+	        submitted_only: If True, only return submitted invoices (docstatus=1). Use for Sales Dashboard; excludes Draft and Cancelled.
 	"""
 	try:
 		if isinstance(skip_opening_entry_filter, str):
-			skip_opening_entry_filter = skip_opening_entry_filter.lower() in ("true", "1", "yes")
+			skip_opening_entry_filter = skip_opening_entry_filter.lower() in (
+				"true",
+				"1",
+				"yes",
+			)
 		if isinstance(submitted_only, str):
 			submitted_only = submitted_only.lower() in ("true", "1", "yes")
 
@@ -709,9 +755,13 @@ def get_sales_invoices(limit=100, start=0, search="", skip_opening_entry_filter=
 		is_admin_user = "Administrator" in user_roles or "System Manager" in user_roles
 
 		sales_invoice_meta = frappe.get_meta("Sales Invoice")
-		has_zatca_status = any(df.fieldname == "custom_zatca_submit_status" for df in sales_invoice_meta.fields)
+		has_zatca_status = any(
+			df.fieldname == "custom_zatca_submit_status" for df in sales_invoice_meta.fields
+		)
 		has_custom_is_held = any(df.fieldname == "custom_is_held" for df in sales_invoice_meta.fields)
-		has_custom_is_submitted = any(df.fieldname == "custom_is_submitted" for df in sales_invoice_meta.fields)
+		has_custom_is_submitted = any(
+			df.fieldname == "custom_is_submitted" for df in sales_invoice_meta.fields
+		)
 		has_custom_is_created_from_klik = any(
 			df.fieldname == "custom_is_created_from_klik" for df in sales_invoice_meta.fields
 		)
@@ -796,6 +846,7 @@ def get_sales_invoices(limit=100, start=0, search="", skip_opening_entry_filter=
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Error fetching sales invoices")
 		return {"success": False, "error": str(e)}
+
 
 def _get_user_ids_by_full_name(full_name):
 	"""Get user IDs (emails) that match the given full name."""
@@ -950,9 +1001,7 @@ def _calculate_return_quantities(invoice, items):
 		GROUP BY sii.item_code
 	""".format(item_placeholders)
 
-	returns_data = frappe.db.sql(
-		returns_query, (invoice.name, *item_params, invoice.customer), as_dict=True
-	)
+	returns_data = frappe.db.sql(returns_query, (invoice.name, *item_params, invoice.customer), as_dict=True)
 	returned_qty_map = {row.item_code: row.total_returned_qty for row in returns_data}
 
 	# Update items with return data
@@ -1014,7 +1063,7 @@ def mark_invoice_as_printed(invoice_name):
 	try:
 		frappe.db.sql(
 			"UPDATE `tabSales Invoice` SET custom_is_printed = 1 WHERE name = %s",
-			(invoice_name,)
+			(invoice_name,),
 		)
 		return {"success": True}
 	except Exception as e:
@@ -1104,7 +1153,7 @@ def validate_checkout_invoice(data):
 
 	except Exception as e:
 		return {"success": False, "message": str(e)}
-	
+
 
 def _get_invoice_items_with_returns(invoice_id, customer):
 	"""
@@ -1137,9 +1186,7 @@ def _get_invoice_items_with_returns(invoice_id, customer):
 			GROUP BY sii.item_code
 		""".format(item_placeholders)
 
-		returns_data = frappe.db.sql(
-			returns_query, (invoice_id, *item_params, customer), as_dict=True
-		)
+		returns_data = frappe.db.sql(returns_query, (invoice_id, *item_params, customer), as_dict=True)
 		returned_qty_map = {row.item_code: row.total_returned_qty for row in returns_data}
 
 	# Build items list with return data
@@ -1416,7 +1463,7 @@ def queue_sales_invoice(data):
 
 	except Exception as e:
 		if savepoint_set:
-			frappe.db.rollback(savepoint="checkout_request_id")
+			frappe.db.rollback(save_point="checkout_request_id")
 		else:
 			frappe.db.rollback()
 		if checkout_claimed:
@@ -1444,7 +1491,7 @@ def get_checkout_request_status(checkout_request_id):
 	# Status lookups themselves succeeded even when the queued invoice needs attention.
 	response["success"] = True
 	return response
-	
+
 
 @frappe.whitelist()
 def process_queued_sales_invoice(invoice_name, requested_by=None):
@@ -1486,7 +1533,10 @@ def process_queued_sales_invoice(invoice_name, requested_by=None):
 			doc.customer,
 		)
 
-		return {"success": True, "message": f"Invoice {invoice_name} submitted successfully"}
+		return {
+			"success": True,
+			"message": f"Invoice {invoice_name} submitted successfully",
+		}
 
 	except Exception as e:
 		frappe.db.rollback()
@@ -1510,7 +1560,11 @@ def retry_failed_sales_invoice(invoice_name):
 		if doc.docstatus != 0:
 			frappe.throw("Only draft invoices can be retried from the queue.")
 
-		if (getattr(doc, "queue_status", "") or "").lower() not in ("failed", "processing", "queued"):
+		if (getattr(doc, "queue_status", "") or "").lower() not in (
+			"failed",
+			"processing",
+			"queued",
+		):
 			frappe.throw("This invoice is not in a retryable queue state.")
 
 		_validate_reserved_stock_for_items(doc, exclude_invoice=doc.name)
@@ -1622,7 +1676,7 @@ def create_draft_invoice(data):
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Draft Invoice Error")
 		return {"success": False, "message": str(e)}
-	
+
 
 def parse_invoice_data(data):
 	if isinstance(data, str):
@@ -1654,12 +1708,8 @@ def parse_invoice_data(data):
 	if raw_credit_sale_flag is None:
 		raw_credit_sale_flag = data.get("is_credit_sale")
 	is_credit_sale = _as_bool(raw_credit_sale_flag)
-	allow_partial_payment = _as_bool(
-		data.get("allowPartialPayment") or data.get("allow_partial_payment")
-	)
-	enable_background_submission = _as_bool(
-		data.get("enable_background_invoice_submission") or 0
-	)
+	allow_partial_payment = _as_bool(data.get("allowPartialPayment") or data.get("allow_partial_payment"))
+	enable_background_submission = _as_bool(data.get("enable_background_invoice_submission") or 0)
 	loyalty_redemption = normalize_loyalty_redemption(data)
 	due_date = data.get("dueDate") or data.get("due_date")
 	mode_of_payment = None
@@ -1679,13 +1729,11 @@ def parse_invoice_data(data):
 
 	if raw_credit_sale_flag is None and has_payment_submission_context:
 		default_sales_type = (
-			getattr(get_current_pos_profile(), "default_sales_type", None) or "Cash"
-		).strip().lower()
+			(getattr(get_current_pos_profile(), "default_sales_type", None) or "Cash").strip().lower()
+		)
 		is_credit_sale = default_sales_type == "credit"
 
-	allow_zero_rate_sales = cint(
-		getattr(get_current_pos_profile(), "allow_zero_rate_sales", 0) or 0
-	)
+	allow_zero_rate_sales = cint(getattr(get_current_pos_profile(), "allow_zero_rate_sales", 0) or 0)
 
 	for item in data.get("items", []):
 		# Draft edit flows can send a unique cart-line id and the actual item code separately.
@@ -1715,20 +1763,24 @@ def parse_invoice_data(data):
 			except Exception:
 				item_tax_rate = {}
 
-		discount_percentage = flt(item.get("discountPercentage") or discount_data.get("discountPercentage") or 0)
+		discount_percentage = flt(
+			item.get("discountPercentage") or discount_data.get("discountPercentage") or 0
+		)
 		discount_amount = flt(item.get("discountAmount") or discount_data.get("discountAmount") or 0)
 
-		items.append({
-			"id": item_code,
-			"quantity": item.get("quantity"),
-			"price": item.get("price"),
-			"bundle_entries": bundle_entries,
-			"uom": item.get("uom"),
-			"item_tax_template": item.get("item_tax_template") or "",
-			"item_tax_rate": item_tax_rate,
-			"discountPercentage": discount_percentage,
-			"discountAmount": discount_amount,
-		})
+		items.append(
+			{
+				"id": item_code,
+				"quantity": item.get("quantity"),
+				"price": item.get("price"),
+				"bundle_entries": bundle_entries,
+				"uom": item.get("uom"),
+				"item_tax_template": item.get("item_tax_template") or "",
+				"item_tax_rate": item_tax_rate,
+				"discountPercentage": discount_percentage,
+				"discountAmount": discount_amount,
+			}
+		)
 
 		price = flt(item.get("price") or 0)
 		quantity = flt(item.get("quantity") or 0)
@@ -1736,18 +1788,9 @@ def parse_invoice_data(data):
 			has_positive_priced_item = True
 
 		if price < 0:
-			frappe.throw(
-				_("Rate cannot be negative for item {0}").format(
-					item_code or _("Unknown Item")
-				)
-			)
+			frappe.throw(_("Rate cannot be negative for item {0}").format(item_code or _("Unknown Item")))
 
-		if (
-			price == 0
-			and discount_percentage <= 0
-			and discount_amount <= 0
-			and not allow_zero_rate_sales
-		):
+		if price == 0 and discount_percentage <= 0 and discount_amount <= 0 and not allow_zero_rate_sales:
 			frappe.throw(
 				_("Rate must be greater than 0 for item {0} when no discount is set").format(
 					item_code or _("Unknown Item")
@@ -1773,9 +1816,7 @@ def parse_invoice_data(data):
 
 		delivery_item_code = (getattr(pos_profile, "custom_delivery_charge_item", None) or "").strip()
 		if not delivery_item_code:
-			frappe.throw(
-				_("Set Delivery Charge Item on POS Profile to use delivery charges.")
-			)
+			frappe.throw(_("Set Delivery Charge Item on POS Profile to use delivery charges."))
 
 		delivery_item = frappe.db.get_value(
 			"Item",
@@ -1785,9 +1826,7 @@ def parse_invoice_data(data):
 		)
 		if not delivery_item or cint(delivery_item.get("disabled") or 0) == 1:
 			frappe.throw(
-				_("Delivery Charge Item {0} is missing or disabled.").format(
-					frappe.bold(delivery_item_code)
-				)
+				_("Delivery Charge Item {0} is missing or disabled.").format(frappe.bold(delivery_item_code))
 			)
 
 		if cint(delivery_item.get("is_sales_item") or 0) != 1:
@@ -1841,9 +1880,7 @@ def parse_invoice_data(data):
 		and not loyalty_redemption
 	):
 		if flt(amount_paid or 0) <= 0 or not _has_positive_payment_amount(mode_of_payment):
-			frappe.throw(
-				_("Cash sale requires at least one payment method with a positive amount.")
-			)
+			frappe.throw(_("Cash sale requires at least one payment method with a positive amount."))
 
 	if data.get("SalesTaxCharges"):
 		sales_and_tax_charges = data.get("SalesTaxCharges")
@@ -1914,15 +1951,24 @@ def build_sales_invoice_doc(
 
 	# Set salesperson in sales team
 	if salesperson:
-		doc.append("sales_team", {
-			"sales_person": salesperson,
-			"allocated_percentage": 100,
-		})
+		doc.append(
+			"sales_team",
+			{
+				"sales_person": salesperson,
+				"allocated_percentage": 100,
+			},
+		)
 
 	# Configure POS profile and company settings
 	pos_profile = _get_active_pos_profile()
 	_set_pos_profile_fields(
-		doc, pos_profile, customer, business_type, amount_paid, allow_partial_payment, price_list=price_list
+		doc,
+		pos_profile,
+		customer,
+		business_type,
+		amount_paid,
+		allow_partial_payment,
+		price_list=price_list,
 	)
 
 	# Ensure batch/serial requirements are satisfied BEFORE building items
@@ -2089,7 +2135,13 @@ def _normalize_bundle_qty_entries(row, entries, item_meta, item_code):
 		serial_no = entry.get("serial_no")
 		if not batch_no and not serial_no:
 			continue
-		cleaned_entries.append({"batch_no": batch_no, "serial_no": serial_no, "qty": flt(entry.get("qty") or 0)})
+		cleaned_entries.append(
+			{
+				"batch_no": batch_no,
+				"serial_no": serial_no,
+				"qty": flt(entry.get("qty") or 0),
+			}
+		)
 
 	if not cleaned_entries:
 		return []
@@ -2132,9 +2184,9 @@ def _normalize_bundle_qty_entries(row, entries, item_meta, item_code):
 
 	return cleaned_entries
 
+
 def _create_batch_and_serial_bundle(items, doc):
 	used_rows = set()
-
 
 	for idx, item_data in enumerate(items):
 		item_code = item_data.get("item_code") or item_data.get("id")
@@ -2229,7 +2281,13 @@ def _get_requested_price_list(data):
 
 
 def _set_pos_profile_fields(
-	doc, pos_profile, customer, business_type, amount_paid=0.0, allow_partial_payment=False, price_list=None
+	doc,
+	pos_profile,
+	customer,
+	business_type,
+	amount_paid=0.0,
+	allow_partial_payment=False,
+	price_list=None,
 ):
 	"""Set POS profile, company, currency and POS-specific fields."""
 	doc.pos_profile = pos_profile.name
@@ -2248,7 +2306,11 @@ def _set_pos_profile_fields(
 	doc.cost_center = pos_profile.cost_center
 
 	# Determine if this is a POS invoice
-	doc.is_pos = 1 if allow_partial_payment or flt(amount_paid or 0) > 0 else _determine_is_pos(customer, business_type)
+	doc.is_pos = (
+		1
+		if allow_partial_payment or flt(amount_paid or 0) > 0
+		else _determine_is_pos(customer, business_type)
+	)
 
 
 def _validate_and_autofetch_batch_and_serial(items, pos_profile):
@@ -2289,10 +2351,7 @@ def _validate_and_autofetch_batch_and_serial(items, pos_profile):
 		has_batch_no = int(item_db_data.get("has_batch_no") or 0)
 		has_serial_no = int(item_db_data.get("has_serial_no") or 0)
 		bundle_entries = item.get("bundle_entries") or item.get("serial_batch_bundle") or []
-		has_bundle_values = any(
-			(entry.get("batch_no") or entry.get("serial_no"))
-			for entry in bundle_entries
-		)
+		has_bundle_values = any((entry.get("batch_no") or entry.get("serial_no")) for entry in bundle_entries)
 		has_explicit_batch = bool(item.get("batchNumber") or item.get("batch_no"))
 		has_explicit_serial = bool(item.get("serialNumber") or item.get("serial_no"))
 
@@ -2357,7 +2416,13 @@ def _validate_and_autofetch_batch_and_serial(items, pos_profile):
 				frappe.throw(
 					_(
 						"Batch {0} of Item {1} has only {2} in {3}, but {4} is needed. Please reselect the batch."
-					).format(batch_no, item_code, available_qty, pos_profile.warehouse, needed_qty)
+					).format(
+						batch_no,
+						item_code,
+						available_qty,
+						pos_profile.warehouse,
+						needed_qty,
+					)
 				)
 
 
@@ -2442,7 +2507,10 @@ def _validate_product_bundle_components(items, pos_profile):
 			available_qty = flt(
 				frappe.db.get_value(
 					"Bin",
-					{"item_code": component.item_code, "warehouse": pos_profile.warehouse},
+					{
+						"item_code": component.item_code,
+						"warehouse": pos_profile.warehouse,
+					},
 					"actual_qty",
 				)
 				or 0
@@ -2459,6 +2527,7 @@ def _validate_product_bundle_components(items, pos_profile):
 						pos_profile.warehouse,
 					)
 				)
+
 
 def _autofetch_batch_fifo(item_code, warehouse, qty):
 	from erpnext.stock.doctype.batch.batch import get_batch_qty
@@ -2491,6 +2560,7 @@ def _autofetch_batch_fifo(item_code, warehouse, qty):
 		f"No batch with sufficient stock found for item {item_name} ({item_code}) "
 		f"in warehouse {warehouse}. Required: {qty}"
 	)
+
 
 # def _autofetch_batch_fifo(item_code, warehouse, qty):
 # 	"""
@@ -2533,6 +2603,7 @@ def _autofetch_batch_fifo(item_code, warehouse, qty):
 # 		)
 
 # 	return batches[0].name if batches else None
+
 
 def _determine_is_pos(customer, business_type):
 	"""Determine if the invoice should be marked as POS based on business type."""
@@ -2600,21 +2671,24 @@ def _upsert_delivery_charge_service_item(doc, pos_profile, delivery_charge):
 	delivery_item = frappe.db.get_value(
 		"Item",
 		delivery_item_code,
-		["name", "item_name", "disabled", "is_sales_item", "is_stock_item", "stock_uom"],
+		[
+			"name",
+			"item_name",
+			"disabled",
+			"is_sales_item",
+			"is_stock_item",
+			"stock_uom",
+		],
 		as_dict=1,
 	)
 	if not delivery_item or cint(delivery_item.get("disabled") or 0) == 1:
 		frappe.throw(
-			_("Delivery Charge Item {0} is missing or disabled.").format(
-				frappe.bold(delivery_item_code)
-			)
+			_("Delivery Charge Item {0} is missing or disabled.").format(frappe.bold(delivery_item_code))
 		)
 
 	if cint(delivery_item.get("is_sales_item") or 0) != 1:
 		frappe.throw(
-			_("Delivery Charge Item {0} must be allowed in sales.").format(
-				frappe.bold(delivery_item_code)
-			)
+			_("Delivery Charge Item {0} must be allowed in sales.").format(frappe.bold(delivery_item_code))
 		)
 
 	if cint(delivery_item.get("is_stock_item") or 0) == 1:
@@ -2652,7 +2726,10 @@ def _upsert_delivery_charge_service_item(doc, pos_profile, delivery_charge):
 		"discountPercentage": 0,
 		"discountAmount": 0,
 	}
-	doc.append("items", _prepare_item_data(doc, delivery_item_payload, item_data_map, pos_profile))
+	doc.append(
+		"items",
+		_prepare_item_data(doc, delivery_item_payload, item_data_map, pos_profile),
+	)
 
 
 def _is_pos_profile_tax_included_in_basic_rate(pos_profile):
@@ -2915,7 +2992,7 @@ def _populate_tax_details(doc, force_inclusive_tax=False):
 
 def _populate_per_item_taxes(doc, pos_profile, force_inclusive_tax=False):
 	"""Build tax rows from per-item tax rates on invoice items.
-	
+
 	When items have item_tax_template set (e.g., from Item Tax Template),
 	ERPNext stores the tax rates in item_tax_rate but doesn't automatically
 	create tax rows. This function aggregates those per-item taxes and creates
@@ -2966,11 +3043,7 @@ def _populate_per_item_taxes(doc, pos_profile, force_inclusive_tax=False):
 			included_map[row.account_head] = bool(row.included_in_print_rate)
 
 	# Avoid duplicating account rows if template-level taxes already populated them.
-	existing_accounts = {
-		row.account_head
-		for row in (doc.get("taxes") or [])
-		if row.account_head
-	}
+	existing_accounts = {row.account_head for row in (doc.get("taxes") or []) if row.account_head}
 
 	# Create missing tax rows for per-item taxes.
 	for account_head, tax_data in tax_aggregates.items():
@@ -2991,6 +3064,7 @@ def _populate_per_item_taxes(doc, pos_profile, force_inclusive_tax=False):
 				"included_in_print_rate": included_in_print_rate,
 			},
 		)
+
 
 def _add_payment_entries(doc, mode_of_payment):
 	"""Add payment entries to the invoice."""
@@ -3029,7 +3103,10 @@ def _get_default_payment_mode():
 		if not payment_methods:
 			return None
 
-		default_mode = next((row["mode_of_payment"] for row in payment_methods if row.get("default") in (1, True)), None)
+		default_mode = next(
+			(row["mode_of_payment"] for row in payment_methods if row.get("default") in (1, True)),
+			None,
+		)
 		return default_mode or payment_methods[0].get("mode_of_payment")
 	except Exception:
 		return None
@@ -3164,6 +3241,7 @@ from frappe.model.mapper import get_mapped_doc
 
 @frappe.whitelist()
 def return_sales_invoice(invoice_name):
+	frappe.db.savepoint("klik_return_invoice")
 	try:
 		_ensure_return_allowed()
 
@@ -3187,7 +3265,7 @@ def return_sales_invoice(invoice_name):
 				},
 				"Sales Invoice Item": {
 					"doctype": "Sales Invoice Item",
-					"field_map": {"name": "prevdoc_detail_docname"},
+					"field_map": {"name": "sales_invoice_item"},
 				},
 			},
 		)
@@ -3216,6 +3294,7 @@ def return_sales_invoice(invoice_name):
 		return {"success": True, "return_invoice": return_doc.name}
 
 	except Exception as e:
+		frappe.db.rollback(save_point="klik_return_invoice")
 		frappe.log_error(frappe.get_traceback(), "Return Invoice Error")
 		return {"success": False, "message": str(e)}
 
@@ -3300,7 +3379,9 @@ class CustomSalesInvoice(SalesInvoice):
 			)
 			reserved_map = get_reserved_stock_map(item_codes=[row.item_code], warehouse=row.warehouse)
 			reserved_qty = flt(reserved_map.get((row.item_code, row.warehouse), 0))
-			available_qty = flt(actual_qty - reserved_qty + flt(own_reserved_map.get((row.item_code, row.warehouse), 0)))
+			available_qty = flt(
+				actual_qty - reserved_qty + flt(own_reserved_map.get((row.item_code, row.warehouse), 0))
+			)
 
 			if required_qty > available_qty + 1e-9:
 				frappe.throw(
@@ -3318,9 +3399,7 @@ class CustomSalesInvoice(SalesInvoice):
 		if not self.pos_profile or getattr(self, "is_return", 0):
 			return
 
-		allow_partial_payment = frappe.db.get_value(
-			"POS Profile", self.pos_profile, "allow_partial_payment"
-		)
+		allow_partial_payment = frappe.db.get_value("POS Profile", self.pos_profile, "allow_partial_payment")
 		allow_partial_payment = allow_partial_payment or getattr(self, "custom_allow_partial_payment", 0)
 		precision = self.precision("rounded_total")
 		if precision is None:
@@ -3362,6 +3441,7 @@ class CustomSalesInvoice(SalesInvoice):
 		self.make_gle_for_rounding_adjustment(gl_entries)
 
 		return gl_entries
+
 
 @erpnext.allow_regional
 def make_regional_gl_entries(gl_entries, doc):
@@ -3538,8 +3618,7 @@ def get_valid_sales_invoices(doctype, txt, searchfield, start, page_len, filters
 		conditions.append("si.posting_date >= %(start_date)s")
 		query_params["start_date"] = start_date
 
-	conditions.append(
-		"""
+	conditions.append("""
 		(sii.qty + COALESCE((
 			SELECT SUM(cd.qtr)
 			FROM `tabCredit Details` cd
@@ -3550,8 +3629,7 @@ def get_valid_sales_invoices(doctype, txt, searchfield, start, page_len, filters
 			AND rsi.docstatus = 1
 			AND rsi.status != 'Cancelled'
 		), 0)) > 0
-	"""
-	)
+	""")
 
 	where_clause = " AND ".join(conditions)
 	query = f"""
@@ -3647,7 +3725,9 @@ def get_customer_invoices_for_return(customer, start_date=None, end_date=None, s
 				)
 
 				returns_data = frappe.db.sql(
-					returns_query, (*invoice_params, *item_params, customer), as_dict=True
+					returns_query,
+					(*invoice_params, *item_params, customer),
+					as_dict=True,
 				)
 				returned_qty_map = {
 					(row.original_invoice, row.item_code): row.total_returned_qty for row in returns_data
@@ -3677,7 +3757,10 @@ def get_customer_invoices_for_return(customer, start_date=None, end_date=None, s
 			if invoice_doc.payments:
 				for payment in invoice_doc.payments:
 					payment_methods.append(
-						{"mode_of_payment": payment.mode_of_payment, "amount": payment.amount}
+						{
+							"mode_of_payment": payment.mode_of_payment,
+							"amount": payment.amount,
+						}
 					)
 			elif invoice_doc.status == "Draft":
 				payment_methods = []
@@ -3686,7 +3769,10 @@ def get_customer_invoices_for_return(customer, start_date=None, end_date=None, s
 				if invoice_doc.status in ["Paid", "Partly Paid"] and not invoice_doc.payments:
 					payment_entries = frappe.get_all(
 						"Payment Entry Reference",
-						filters={"reference_name": invoice_doc.name, "reference_doctype": "Sales Invoice"},
+						filters={
+							"reference_name": invoice_doc.name,
+							"reference_doctype": "Sales Invoice",
+						},
 						fields=["parent", "allocated_amount"],
 						parent_doctype="Payment Entry",
 					)
@@ -3720,7 +3806,11 @@ def get_customer_invoices_for_return(customer, start_date=None, end_date=None, s
 
 @frappe.whitelist()
 def create_partial_return(
-	invoice_name, return_items, payment_method=None, return_amount=None, expected_return_amount=None
+	invoice_name,
+	return_items,
+	payment_method=None,
+	return_amount=None,
+	expected_return_amount=None,
 ):
 	"""Create a partial return for selected items from an invoice with custom payment method"""
 
@@ -3750,7 +3840,7 @@ def create_partial_return(
 				},
 				"Sales Invoice Item": {
 					"doctype": "Sales Invoice Item",
-					"field_map": {"name": "prevdoc_detail_docname"},
+					"field_map": {"name": "sales_invoice_item"},
 				},
 			},
 		)
@@ -3855,7 +3945,10 @@ def create_multi_invoice_return(return_data):
 			if return_items:
 				# Call create_partial_return with payment method and return amount
 				result = create_partial_return(
-					invoice_name, return_items, payment_method=payment_method, return_amount=return_amount
+					invoice_name,
+					return_items,
+					payment_method=payment_method,
+					return_amount=return_amount,
 				)
 				if result.get("success"):
 					created_returns.append(result.get("return_invoice"))
@@ -3998,7 +4091,9 @@ def submit_draft_invoice(invoice_id, data=None):
 			invoice_doc.customer = rebuilt_doc.customer
 			invoice_doc.due_date = rebuilt_doc.due_date
 			invoice_doc.custom_delivery_date = rebuilt_doc.custom_delivery_date
-			invoice_doc.enable_background_invoice_submission = rebuilt_doc.enable_background_invoice_submission
+			invoice_doc.enable_background_invoice_submission = (
+				rebuilt_doc.enable_background_invoice_submission
+			)
 			invoice_doc.custom_delivery_personnel = rebuilt_doc.custom_delivery_personnel
 			invoice_doc.tax_id = rebuilt_doc.tax_id
 			invoice_doc.pos_profile = rebuilt_doc.pos_profile
@@ -4052,7 +4147,11 @@ def submit_draft_invoice(invoice_id, data=None):
 			try:
 				_reserve_stock_for_queued_invoice(invoice_doc)
 			except Exception as reserve_error:
-				_update_queue_fields(invoice_doc, QUEUE_STATUSES["failed"], error_message=str(reserve_error))
+				_update_queue_fields(
+					invoice_doc,
+					QUEUE_STATUSES["failed"],
+					error_message=str(reserve_error),
+				)
 				invoice_doc.save(ignore_permissions=True)
 				return {"success": False, "error": str(reserve_error)}
 
